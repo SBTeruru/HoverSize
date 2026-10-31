@@ -15,6 +15,7 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 * **主要 API**: Win32 API, UI Automation, Shell COM API, NT Native API (`ntdll.dll`), DirectComposition + Direct2D + DirectWrite (WARP) / GDI (フォールバック)
 * **外部ライブラリ** (すべて CMake の `FetchContent` でバージョンを固定して取得):
   * `moodycamel::ConcurrentQueue` v1.0.4 (並列走査のタスクキュー、本体で使用)
+  * nlohmann/json v3.12.0 (`config.json` の読み書き、本体で使用。リリースの tarball を SHA256 で固定)
   * Catch2 v3.16.0 (単体テスト、`HOVERSIZE_BUILD_TESTS=ON` のときのみ)
   * Google Benchmark v1.9.5 (KPI 計測、`HOVERSIZE_BUILD_BENCHMARKS=ON` のときのみ)
 
