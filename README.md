@@ -1,6 +1,6 @@
 # HoverSize
 
-エクスプローラーでフォルダーにカーソルを合わせると、配下の合計サイズ (ディスク上のサイズ)・子フォルダー名・ファイル数・フォルダー数をツールチップで表示する Windows 常駐ユーティリティです。ファイルにカーソルを合わせた場合は、サイズ・更新日時・種類を表示します。
+エクスプローラー (ファイル一覧・ナビゲーションペイン)・デスクトップ・ファイルを開く / 保存ダイアログで、フォルダーにカーソルを合わせると、配下の合計サイズ (ディスク上のサイズ)・子フォルダー名・ファイル数・フォルダー数をツールチップで表示する Windows 常駐ユーティリティです。ファイルにカーソルを合わせた場合は、サイズ・更新日時・種類を表示します。
 
 詳細な仕様は [docs/SPECIFICATION.md](docs/SPECIFICATION.md) を参照してください。
 
@@ -84,3 +84,9 @@ build-release\bench\hoversize_bench.exe --benchmark_filter=EnvDir
 ```
 
 `ctest --test-dir build-release` でもテストを実行できます。
+
+自前のコードの警告をエラーにするには `-DHOVERSIZE_WARNINGS_AS_ERRORS=ON` を付けます (CI ではこの設定でビルドします)。
+
+## CI
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) で、`main` への push とプルリクエストのたびに Windows (MSVC) で Debug / Release をビルドし、単体テストを実行します。Release ビルドの `HoverSize.exe` は成果物 (Artifacts) としてダウンロードできます。

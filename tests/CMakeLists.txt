@@ -11,6 +11,7 @@ include(Catch)
 add_executable(hoversize_tests
   test_cache_manager.cpp
   test_file_info.cpp
+  test_hover_surface.cpp
   test_path_util.cpp
   test_scanner.cpp
   test_settings.cpp

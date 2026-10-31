@@ -1,5 +1,6 @@
 #include "core/path_fetcher.hpp"
 
+#include "core/hover_surface.hpp"
 #include "core/path_util.hpp"
 
 #include <exdisp.h>
@@ -11,6 +12,7 @@
 
 #include <array>
 #include <utility>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -56,6 +58,68 @@ struct UiaItem
   RECT rect{};
 };
 
+// カーソル下のウィンドウから GetParent でトップレベルまで辿ったウィンドウクラス名 (ClassifySurface に渡す)
+std::vector<std::wstring> WindowClassChain(HWND hit, HWND root)
+{
+  std::vector<std::wstring> classes;
+  for (HWND hwnd = hit; hwnd; hwnd = GetParent(hwnd))
+  {
+    std::array<wchar_t, 64> buffer{};
+    GetClassNameW(hwnd, buffer.data(), static_cast<int>(buffer.size()));
+    classes.emplace_back(buffer.data());
+    if (hwnd == root)
+    {
+      break;
+    }
+  }
+  return classes;
+}
+
+HWND FindAncestorByClass(HWND hit, HWND root, const wchar_t* class_name)
+{
+  for (HWND hwnd = hit; hwnd && hwnd != root; hwnd = GetParent(hwnd))
+  {
+    if (HasClassName(hwnd, class_name))
+    {
+      return hwnd;
+    }
+  }
+  return nullptr;
+}
+
+// ファイルダイアログのアドレスバー (Breadcrumb Parent の下の ToolbarWindow32) のテキストから現在のフォルダーを得る。
+// InternalGetWindowText は保持しているテキストを返すだけで、相手のプロセスへメッセージを送らない
+std::optional<std::wstring> DialogFolderPath(HWND dialog)
+{
+  struct Search
+  {
+    std::optional<std::wstring> path;
+  } search;
+  EnumChildWindows(dialog, [](HWND hwnd, LPARAM context) -> BOOL
+  {
+    if (!HasClassName(hwnd, L"ToolbarWindow32") || !HasClassName(GetParent(hwnd), L"Breadcrumb Parent"))
+    {
+      return TRUE;
+    }
+    std::array<wchar_t, 32768> text{};
+    const int length = InternalGetWindowText(hwnd, text.data(), static_cast<int>(text.size()));
+    reinterpret_cast<Search*>(context)->path = ParseAddressBarText(std::wstring_view(text.data(), static_cast<size_t>(length)));
+    return FALSE;
+  }, reinterpret_cast<LPARAM>(&search));
+
+  // 「PC」「ライブラリ」などファイルシステム外の場所では、テキストが既存のフォルダーのパスにならない
+  if (!search.path)
+  {
+    return std::nullopt;
+  }
+  const DWORD attributes = GetAttributes(*search.path);
+  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+  {
+    return std::nullopt;
+  }
+  return search.path;
+}
+
 // UIA / COM オブジェクトを保持し、解決スレッド上でだけ使う
 class Resolver
 {
@@ -63,11 +127,24 @@ public:
   std::optional<HoverTarget> Resolve(POINT pt);
 
 private:
+  // 場所ごとに、カーソル下の項目のパス・表示名・矩形 (画面座標) を求める
+  struct Hit
+  {
+    std::wstring path;
+    std::wstring display_name;
+    RECT rect{};
+  };
+  std::optional<Hit> HitExplorerFileList(POINT pt, HWND hit, HWND root);
+  std::optional<Hit> HitExplorerNavigationPane(POINT pt, HWND hit, HWND root);
+  std::optional<Hit> HitDesktop(POINT pt);
+  std::optional<Hit> HitFileDialog(POINT pt, HWND root);
+
   bool EnsureUia();
   std::optional<UiaItem> ItemFromPoint(POINT pt);
   std::optional<std::wstring> CurrentFolderPath(HWND root, HWND tab);
   ComPtr<IShellBrowser> FindShellBrowser(HWND root, HWND tab);
-  std::optional<std::wstring> ResolveChild(const std::wstring& folder, const std::wstring& name);
+  std::optional<std::wstring> ResolveChild(const std::vector<std::wstring>& folders, const std::wstring& name);
+  static std::optional<std::wstring> FindByDisplayName(const std::wstring& folder, const std::wstring& name);
 
   ComPtr<IUIAutomation> uia_;
   ComPtr<IUIAutomationCacheRequest> cache_request_;
@@ -88,32 +165,62 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
     return std::nullopt;
   }
   HWND root = GetAncestor(hit, GA_ROOT);
-  if (!root || !HasClassName(root, L"CabinetWClass"))
+  if (!root)
   {
     return std::nullopt;
   }
 
-  // ファイル一覧 (SHELLDLL_DefView 配下) 以外 (ナビゲーションペイン・アドレスバー等) は対象外。
-  // Windows 11 のタブ付きエクスプローラーでは、タブごとに ShellTabWindowClass がある。
-  bool in_file_list = false;
-  HWND tab = nullptr;
-  for (HWND hwnd = hit; hwnd && hwnd != root; hwnd = GetParent(hwnd))
+  std::optional<Hit> found;
+  switch (ClassifySurface(WindowClassChain(hit, root)))
   {
-    if (HasClassName(hwnd, L"SHELLDLL_DefView"))
-    {
-      in_file_list = true;
-    }
-    else if (HasClassName(hwnd, L"ShellTabWindowClass"))
-    {
-      tab = hwnd;
-      break;
-    }
+  case HoverSurface::kExplorerFileList:
+    found = HitExplorerFileList(pt, hit, root);
+    break;
+  case HoverSurface::kExplorerNavigationPane:
+    found = HitExplorerNavigationPane(pt, hit, root);
+    break;
+  case HoverSurface::kDesktop:
+    found = HitDesktop(pt);
+    break;
+  case HoverSurface::kFileDialog:
+    found = HitFileDialog(pt, root);
+    break;
+  default:
+    break;
   }
-  if (!in_file_list)
+  if (!found)
   {
     return std::nullopt;
   }
 
+  HoverTarget target;
+  if (GetAttributes(found->path) & FILE_ATTRIBUTE_DIRECTORY)
+  {
+    target.cache_key = QueryCacheKey(found->path);
+    target.display_name = std::move(found->display_name);
+  }
+  else
+  {
+    // ファイルはディレクトリ走査をせず、メタデータだけをここで取得する
+    target.file = QueryFileInfo(found->path);
+    if (!target.file)
+    {
+      return std::nullopt;
+    }
+    // 拡張子を非表示にしていても、実際のファイル名 (拡張子付き) を表示する
+    target.display_name = found->path.substr(found->path.find_last_of(L'\\') + 1);
+  }
+  target.on_network = IsNetworkPath(found->path);
+  target.path = std::move(found->path);
+  target.item_rect = found->rect;
+  target.explorer_window = root;
+  return target;
+}
+
+std::optional<Resolver::Hit> Resolver::HitExplorerFileList(POINT pt, HWND hit, HWND root)
+{
+  // Windows 11 のタブ付きエクスプローラーでは、タブごとに ShellTabWindowClass がある
+  HWND tab = FindAncestorByClass(hit, root, L"ShellTabWindowClass");
   auto item = ItemFromPoint(pt);
   if (!item || item->name.empty())
   {
@@ -124,34 +231,108 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
   {
     return std::nullopt;
   }
-  auto path = ResolveChild(*folder, item->name);
+  auto path = ResolveChild({ *folder }, item->name);
   if (!path)
   {
     return std::nullopt;
   }
+  return Hit{ std::move(*path), std::move(item->name), item->rect };
+}
 
-  HoverTarget target;
-  if (GetAttributes(*path) & FILE_ATTRIBUTE_DIRECTORY)
+std::optional<Resolver::Hit> Resolver::HitExplorerNavigationPane(POINT pt, HWND hit, HWND root)
+{
+  // ナビゲーションペインのツリー (INameSpaceTreeControl) は、エクスプローラーのウィンドウからサービスとして取得でき、
+  // 座標から項目 (IShellItem) を直接引ける。表示名からパスを推測しないので、ピン留めした項目や別のドライブも正しく解決できる
+  HWND tab = FindAncestorByClass(hit, root, L"ShellTabWindowClass");
+  if (!last_browser_ || last_root_ != root || last_tab_ != tab)
   {
-    target.cache_key = QueryCacheKey(*path);
-    target.display_name = std::move(item->name);
+    last_browser_ = FindShellBrowser(root, tab);
+    last_root_ = root;
+    last_tab_ = tab;
   }
-  else
+  ComPtr<IServiceProvider> provider;
+  ComPtr<INameSpaceTreeControl> tree;
+  if (!last_browser_ || FAILED(last_browser_.As(&provider)) || FAILED(provider->QueryService(IID_INameSpaceTreeControl, IID_PPV_ARGS(&tree))))
   {
-    // ファイルはディレクトリ走査をせず、メタデータだけをここで取得する
-    target.file = QueryFileInfo(*path);
-    if (!target.file)
+    last_browser_.Reset();
+    return std::nullopt;
+  }
+
+  // HitTest はツリー (カーソル下のウィンドウ) のクライアント座標で渡す
+  POINT client = pt;
+  ScreenToClient(hit, &client);
+  ComPtr<IShellItem> item;
+  PWSTR path = nullptr;
+  if (FAILED(tree->HitTest(&client, &item)) || !item || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+  {
+    // 「ホーム」「PC」「ネットワーク」などファイルシステム外の項目
+    return std::nullopt;
+  }
+  Hit result{ TakeCoTaskString(path), {}, {} };
+  PWSTR name = nullptr;
+  result.display_name = SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) ? TakeCoTaskString(name) : result.path;
+
+  // GetItemRect がどのウィンドウのクライアント座標で返すかは文書化されていない (実測ではトップレベルウィンドウ)。
+  // ツリーから順に上へ辿り、カーソルが矩形の内側に入るウィンドウの座標として画面座標に直す
+  RECT rect{};
+  if (SUCCEEDED(tree->GetItemRect(item.Get(), &rect)))
+  {
+    for (HWND hwnd = hit; hwnd; hwnd = GetParent(hwnd))
     {
-      return std::nullopt;
+      POINT local = pt;
+      ScreenToClient(hwnd, &local);
+      if (PtInRect(&rect, local))
+      {
+        MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rect), 2);
+        result.rect = rect;
+        return result;
+      }
+      if (hwnd == root)
+      {
+        break;
+      }
     }
-    // 拡張子を非表示にしていても、実際のファイル名 (拡張子付き) を表示する
-    target.display_name = path->substr(path->find_last_of(L'\\') + 1);
   }
-  target.on_network = IsNetworkPath(*path);
-  target.path = std::move(*path);
-  target.item_rect = item->rect;
-  target.explorer_window = root;
-  return target;
+  // 矩形が分からなければ、カーソルが少しでも動いたら表示を消す
+  result.rect = RECT{ pt.x, pt.y, pt.x + 1, pt.y + 1 };
+  return result;
+}
+
+std::optional<Resolver::Hit> Resolver::HitDesktop(POINT pt)
+{
+  auto item = ItemFromPoint(pt);
+  if (!item || item->name.empty())
+  {
+    return std::nullopt;
+  }
+  // デスクトップは自分のデスクトップとパブリックのデスクトップを重ねて表示している。
+  // 「PC」「ごみ箱」などファイルシステム外のアイコンはどちらにも無いので表示しない
+  auto path = ResolveChild(DesktopFolders(), item->name);
+  if (!path)
+  {
+    return std::nullopt;
+  }
+  return Hit{ std::move(*path), std::move(item->name), item->rect };
+}
+
+std::optional<Resolver::Hit> Resolver::HitFileDialog(POINT pt, HWND root)
+{
+  auto folder = DialogFolderPath(root);
+  if (!folder)
+  {
+    return std::nullopt;
+  }
+  auto item = ItemFromPoint(pt);
+  if (!item || item->name.empty())
+  {
+    return std::nullopt;
+  }
+  auto path = ResolveChild({ *folder }, item->name);
+  if (!path)
+  {
+    return std::nullopt;
+  }
+  return Hit{ std::move(*path), std::move(item->name), item->rect };
 }
 
 bool Resolver::EnsureUia()
@@ -334,21 +515,27 @@ std::optional<std::wstring> Resolver::CurrentFolderPath(HWND root, HWND tab)
   return std::nullopt;
 }
 
-std::optional<std::wstring> Resolver::ResolveChild(const std::wstring& folder, const std::wstring& name)
+std::optional<std::wstring> Resolver::ResolveChild(const std::vector<std::wstring>& folders, const std::wstring& name)
 {
-  // 通常は表示名 = フォルダー名 / ファイル名
-  if (std::wstring candidate = JoinPath(folder, name); GetAttributes(candidate) != INVALID_FILE_ATTRIBUTES)
+  // 通常は表示名 = フォルダー名 / ファイル名。拡張子を非表示にしている場合のファイルも探す
+  if (auto path = ResolveInFolders(folders, name))
   {
-    return candidate;
+    return path;
   }
-  // 拡張子を非表示にしている場合のファイル
-  if (auto file = FindFileByStem(folder, name))
+  // desktop.ini による多言語名 (例: 「ドキュメント」) などで表示名と実名が異なる場合
+  for (const std::wstring& folder : folders)
   {
-    return file;
+    if (auto path = FindByDisplayName(folder, name))
+    {
+      return path;
+    }
   }
+  return std::nullopt;
+}
 
-  // desktop.ini による多言語名 (例: 「ドキュメント」) などで表示名と実名が異なる場合は、
-  // このプロセス内でフォルダーを列挙して表示名を突き合わせる (Explorer への呼び出しは発生しない)
+// フォルダーをこのプロセス内で列挙し、表示名が一致する項目を探す (Explorer への呼び出しは発生しない)
+std::optional<std::wstring> Resolver::FindByDisplayName(const std::wstring& folder, const std::wstring& name)
+{
   ComPtr<IShellItem> parent;
   ComPtr<IEnumShellItems> items;
   if (FAILED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&parent))) || FAILED(parent->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items))))

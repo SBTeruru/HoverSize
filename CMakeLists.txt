@@ -8,6 +8,7 @@ endif()
 
 option(HOVERSIZE_BUILD_TESTS "Catch2 による単体テストをビルドする" OFF)
 option(HOVERSIZE_BUILD_BENCHMARKS "Google Benchmark による KPI 計測をビルドする" OFF)
+option(HOVERSIZE_WARNINGS_AS_ERRORS "自前のコードの警告をエラーにする (CI 用。外部ライブラリには適用しない)" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +38,7 @@ target_compile_options(hoversize_options INTERFACE
   $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
   $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
   $<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>
+  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${HOVERSIZE_WARNINGS_AS_ERRORS}>>:/WX>
 )
 
 # 並列走査のタスクキュー (ヘッダーオンリー)
@@ -65,6 +67,7 @@ FetchContent_MakeAvailable(nlohmann_json)
 add_library(hoversize_core STATIC
   src/core/cache_manager.cpp
   src/core/file_info.cpp
+  src/core/hover_surface.cpp
   src/core/nt_api.cpp
   src/core/path_fetcher.cpp
   src/core/scanner.cpp

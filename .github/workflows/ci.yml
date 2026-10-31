@@ -1,0 +1,60 @@
+# HoverSize の CI: Windows (MSVC) で Debug / Release をビルドし、単体テストを実行する。
+# 自前のコードの警告はエラーにする (HOVERSIZE_WARNINGS_AS_ERRORS)。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.config }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # MSVC の環境 (cl.exe / rc.exe / Windows SDK) は Visual Studio 付属の DevShell で読み込む (外部のアクションに頼らない)。
+      # 環境変数はステップをまたいで残らないので、構成・ビルド・テストを 1 つのステップで行う
+      - name: Configure, build and test
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+
+          cmake -G Ninja -B build `
+            -DCMAKE_BUILD_TYPE=${{ matrix.config }} `
+            -DHOVERSIZE_BUILD_TESTS=ON `
+            -DHOVERSIZE_BUILD_BENCHMARKS=ON `
+            -DHOVERSIZE_WARNINGS_AS_ERRORS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --build build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload HoverSize.exe
+        if: matrix.config == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: HoverSize-${{ github.sha }}
+          path: build/HoverSize.exe
+          if-no-files-found: error

@@ -29,13 +29,14 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 
 ### 2.1 対象範囲
 
-| 対象 | Phase 1 | 備考 |
+| 対象 | 対応 | 備考 |
 | :--- | :---: | :--- |
 | エクスプローラーのファイル一覧 (`SHELLDLL_DefView` 配下) | ✅ | 全表示モード (詳細・一覧・アイコン等) |
 | Windows 11 のタブ付きエクスプローラー | ✅ | アクティブタブを `ShellTabWindowClass` で照合 |
-| ナビゲーションペイン (ツリー) | ❌ | 将来検討 |
-| デスクトップ | ❌ | `IShellWindows` に通常含まれないため将来検討 |
-| ファイルを開く / 保存ダイアログ | ❌ | 将来検討 |
+| エクスプローラーのナビゲーションペイン (左側のツリー) | ✅ | ピン留めした項目・ドライブも可。「ホーム」「PC」などファイルシステム外の項目は対象外 |
+| デスクトップのアイコン | ✅ | 自分のデスクトップとパブリックのデスクトップ。「PC」「ごみ箱」などは対象外 |
+| ファイルを開く / 保存ダイアログのファイル一覧 | ✅ | アドレスバーがファイルシステム上のフォルダーを指しているときのみ |
+| ファイルを開く / 保存ダイアログのナビゲーションペイン | ❌ | ツリーをアプリのプロセスが持っていて、外から項目を引けないため |
 
 * **対象アイテム**: ファイルシステム上のフォルダーとファイル。ZIP の中身・「PC」「ライブラリ」「ホーム」「ごみ箱」などファイルシステム外の項目では何も表示しない。
 * **ドライブ**: ファイル一覧に表示された項目であれば、ネットワークドライブ・リムーバブルドライブも対象。
@@ -202,7 +203,22 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 
 ### 4.1 パス取得エンジン (Path Acquisition Engine)
 
-UIA で「カーソル下の項目名」を、Shell COM で「表示中のフォルダー」を取得して結合する。`IFolderView` / `IShellFolder` には座標から項目を引く API が無いため、項目の特定には UIA を使う。
+カーソル下のウィンドウから `GetParent` でトップレベルまで辿ったウィンドウクラス名で場所を判定し (`ClassifySurface`)、場所ごとに項目のパスを求める。
+
+| 場所 | 判定 (ウィンドウクラス) | カーソル下の項目 | 項目のパス |
+| :--- | :--- | :--- | :--- |
+| エクスプローラーのファイル一覧 | `SHELLDLL_DefView` を含み、トップが `CabinetWClass` | UIA の `ListItem` | Shell COM で得た表示中のフォルダー + 項目名 (下記の処理フロー) |
+| エクスプローラーのナビゲーションペイン | `NamespaceTreeControl` を含み、トップが `CabinetWClass` | `INameSpaceTreeControl::HitTest` | `IShellItem` の `SIGDN_FILESYSPATH` (表示名から推測しない) |
+| デスクトップ | `SHELLDLL_DefView` を含み、トップが `Progman` / `WorkerW` | UIA の `ListItem` | 自分のデスクトップ → パブリックのデスクトップの順に項目名を探す |
+| ファイルダイアログ | `SHELLDLL_DefView` を含み、トップが `#32770` | UIA の `ListItem` | アドレスバーのテキストから得たフォルダー + 項目名 |
+
+* **ナビゲーションペイン**: `INameSpaceTreeControl` は、エクスプローラーの `IShellBrowser` に `QueryService(IID_INameSpaceTreeControl)` すると別のプロセスからでも取得でき、`HitTest` (ツリーのクライアント座標) で項目の `IShellItem` を直接得られる (実測で確認)。
+  * 項目の矩形は `GetItemRect` で得る。返る座標がどのウィンドウのクライアント座標かは文書化されておらず、実測ではトップレベルウィンドウだった。実装はツリーから順に上へ辿り、カーソルが矩形の内側に入るウィンドウの座標として画面座標に直す。見つからなければ、カーソルが少しでも動いたら表示を消す。
+* **ファイルダイアログ**: ダイアログはアプリのプロセスにあり、`IShellWindows` に含まれない。アドレスバー (`Breadcrumb Parent` の下の `ToolbarWindow32`) のテキストが「アドレス: C:\Users\…」(英語版は「Address: …」) なので、最初の「: 」より後をパスとして使う。テキストは `InternalGetWindowText` で読む (相手のプロセスへメッセージを送らない)。「PC」「ライブラリ」など、フォルダーとして存在しないテキストのときは何も表示しない。
+* **デスクトップ**: デスクトップには自分のデスクトップ (`FOLDERID_Desktop`、OneDrive 等のリダイレクト先を含む) とパブリックのデスクトップ (`FOLDERID_PublicDesktop`) の項目が重ねて表示されるので、この順に探す。
+* **項目名からパスへの解決** (全場所で共通): 「フォルダー + 項目名」が存在すればそれ → 拡張子を非表示にしている場合として「項目名 + 拡張子 1 つ」→ 自プロセス内で `IShellItem` を列挙して表示名を突き合わせる (desktop.ini による多言語名など)。
+
+以下はエクスプローラーのファイル一覧の処理フロー。UIA で「カーソル下の項目名」を、Shell COM で「表示中のフォルダー」を取得して結合する。`IFolderView` / `IShellFolder` には座標から項目を引く API が無いため、項目の特定には UIA を使う。
 
 * **処理フロー**:
   1. `WindowFromPoint` ➔ `GetAncestor(GA_ROOT)` がエクスプローラー (`CabinetWClass`) であることを確認する。
@@ -406,6 +422,8 @@ HoverSize/
 ├── CMakeLists.txt
 ├── LICENSE
 ├── README.md
+├── .github/
+│   └── workflows/ci.yml          # Windows (MSVC) で Debug / Release をビルドしてテスト (警告はエラー)
 ├── docs/
 │   └── SPECIFICATION.md
 ├── include/
@@ -413,6 +431,7 @@ HoverSize/
 │   ├── core/
 │   │   ├── cache_manager.hpp     # CacheKey / TTL + LRU キャッシュ
 │   │   ├── file_info.hpp         # 単一ファイルのメタデータ取得・拡張子を隠した表示名からの解決
+│   │   ├── hover_surface.hpp     # 場所の判定 (ファイル一覧・ナビゲーションペイン・デスクトップ・ダイアログ)
 │   │   ├── path_fetcher.hpp      # UIA + Shell COM によるパス取得
 │   │   ├── path_util.hpp         # \\?\ 変換・パス結合・比較
 │   │   ├── scanner.hpp           # ScanPool (スレッドプール) / ScanJob (非同期走査・制限時間)
@@ -452,6 +471,7 @@ HoverSize/
 │   ├── file_tree.hpp             # テスト・ベンチマーク用のファイルツリー作成
 │   ├── test_cache_manager.cpp
 │   ├── test_file_info.cpp
+│   ├── test_hover_surface.cpp    # 場所の判定・アドレスバーの解析・複数フォルダーからの解決
 │   ├── test_path_util.cpp
 │   ├── test_scanner.cpp          # 列挙 API × 並列数の全組み合わせ・制限時間
 │   ├── test_settings.cpp         # 既定値・不正な値・壊れた JSON・新規作成
@@ -504,4 +524,5 @@ HoverSize/
 * [x] タスクトレイメニューの拡充 (バージョン情報・設定ファイルを開く・自動実行・一時停止 / 再開・終了)
 * [x] Windows 起動時の自動実行 (HKCU の Run キー)
 * [x] アプリアイコンとバージョン情報リソース (v1.0.0.0)
-* [ ] ナビゲーションペイン・デスクトップ・ファイルダイアログへの対応
+* [x] エクスプローラーのナビゲーションペイン・デスクトップ・ファイルダイアログへの対応 (ダイアログのナビゲーションペインは対象外)
+* [x] GitHub Actions による CI (Debug / Release、警告をエラーにする `HOVERSIZE_WARNINGS_AS_ERRORS`)

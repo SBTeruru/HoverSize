@@ -22,7 +22,7 @@ struct HoverTarget
   std::wstring path; // 物理パス
   std::wstring display_name; // 表示するタイトル (フォルダーはエクスプローラー上の表示名、ファイルは拡張子付きのファイル名)
   RECT item_rect{}; // 項目の画面座標上の矩形 (物理ピクセル)
-  HWND explorer_window = nullptr; // 項目を表示しているエクスプローラーのトップレベルウィンドウ
+  HWND explorer_window = nullptr; // 項目を表示しているトップレベルウィンドウ (エクスプローラー・デスクトップ・ダイアログ)
   bool on_network = false; // ネットワークドライブ上にある
   std::optional<CacheKey> cache_key; // フォルダーのみ。取得できないファイルシステムでは nullopt
   std::optional<FileInfo> file; // ファイルのときのメタデータ (フォルダーなら nullopt)
