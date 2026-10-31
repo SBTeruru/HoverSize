@@ -2,11 +2,9 @@
 
 #include <windows.h>
 
-#include <atomic>
 #include <cstdint>
-#include <stop_token>
+#include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace hoversize::core
@@ -27,13 +25,50 @@ struct ScanResult
   bool is_partial = false; // アクセスできない項目があり、実際より少ない可能性がある
 };
 
-// 1 フォルダー分の非同期走査 (GetFileInformationByHandleEx によるバッファー一括列挙、単一スレッド)。
-// 生成と同時に専用スレッドで走査を始め、経過と完了を notify_hwnd へ
-// notify_message (wParam = job_id) で通知する。経過の通知は 100ms 間隔に間引く。
+struct ScanOptions
+{
+  // false にすると NtQueryDirectoryFileEx を使わず GetFileInformationByHandleEx で列挙する (比較・テスト用)。
+  // true でも NtQueryDirectoryFileEx が無い環境 (Windows 10 1709 より前) では自動的に後者を使う。
+  bool use_native_api = true;
+  // 1 つの走査で同時に使うスレッド数の上限。0 ならボリュームの種類から決める
+  // (HDD: 1、ネットワーク: 4、SSD 等: プールのスレッド数)
+  uint32_t max_workers = 0;
+};
+
+namespace detail
+{
+struct ScanState;
+}
+
+// 走査用のスレッドプール。アプリ全体で 1 つ作り、すべての ScanJob で共有する。
+// 待機中のスレッドはブロックしているので CPU を使わない。
+class ScanPool
+{
+public:
+  // thread_count = 0 なら論理プロセッサー数 (最大 8)
+  explicit ScanPool(uint32_t thread_count = 0);
+  // 実行中の走査に停止を要求し、すべてのスレッドの終了を待つ
+  ~ScanPool();
+
+  ScanPool(const ScanPool&) = delete;
+  ScanPool& operator=(const ScanPool&) = delete;
+
+  uint32_t thread_count() const noexcept;
+
+private:
+  friend class ScanJob;
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// 1 フォルダー分の非同期走査。生成と同時に pool で走査を始め、経過と完了を notify_hwnd へ
+// notify_message (wParam = job_id) で通知する (notify_hwnd が nullptr なら通知しない)。経過の通知は 100ms 間隔に間引く。
 class ScanJob
 {
 public:
-  ScanJob(std::wstring root, uint32_t job_id, HWND notify_hwnd, UINT notify_message);
+  ScanJob(ScanPool& pool, std::wstring root, uint32_t job_id, HWND notify_hwnd, UINT notify_message, const ScanOptions& options = {});
+  // 停止を要求する。走査スレッドの終了は待たない (走査の状態はスレッド側が使い終わるまで残る)
+  ~ScanJob();
 
   ScanJob(const ScanJob&) = delete;
   ScanJob& operator=(const ScanJob&) = delete;
@@ -43,48 +78,17 @@ public:
     return id_;
   }
 
-  // 走査ループはディレクトリごと (および列挙バッファーごと) に停止要求を確認する
-  void RequestStop() noexcept
-  {
-    worker_.request_stop();
-  }
-
-  bool IsFinished() const noexcept
-  {
-    return finished_.load(std::memory_order_acquire);
-  }
-
-  bool IsCancelled() const noexcept
-  {
-    return cancelled_.load(std::memory_order_acquire);
-  }
-
+  // 走査はディレクトリごと (および列挙バッファーごと) に停止要求を確認する
+  void RequestStop() noexcept;
+  bool IsFinished() const noexcept;
+  bool IsCancelled() const noexcept;
+  // 走査の終了 (完了・中断) まで待つ。テスト・ベンチマーク用 (UI スレッドからは呼ばない)
+  void Wait() const noexcept;
   ScanResult Snapshot() const;
 
 private:
-  void Run(const std::stop_token& stop);
-  void Publish(const ScanResult& result) noexcept;
-
-  std::wstring root_;
+  std::shared_ptr<detail::ScanState> state_;
   uint32_t id_;
-  HWND notify_hwnd_;
-  UINT notify_message_;
-
-  std::atomic<uint64_t> total_bytes_{ 0 };
-  std::atomic<uint64_t> allocated_bytes_{ 0 };
-  std::atomic<uint32_t> file_count_{ 0 };
-  std::atomic<uint32_t> folder_count_{ 0 };
-  std::atomic<bool> partial_{ false };
-  std::atomic<bool> cancelled_{ false };
-  std::atomic<bool> finished_{ false };
-
-  // 直下の列挙が終わった時点で一度だけ書き込み、child_folders_ready_ で公開する
-  std::vector<std::wstring> child_folder_names_;
-  bool has_more_child_folders_ = false;
-  std::atomic<bool> child_folders_ready_{ false };
-
-  // 最後に宣言する: 他のメンバーの初期化後に起動し、破棄時は最初に停止要求と join を行う
-  std::jthread worker_;
 };
 
 } // namespace hoversize::core

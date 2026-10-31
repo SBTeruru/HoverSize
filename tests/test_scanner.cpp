@@ -1,0 +1,205 @@
+#include "core/scanner.hpp"
+
+#include "file_tree.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <algorithm>
+#include <filesystem>
+#include <format>
+#include <optional>
+
+using namespace hoversize::core;
+using hoversize::testing::CreateJunction;
+using hoversize::testing::CreateSizedFile;
+using hoversize::testing::TempDir;
+
+namespace
+{
+
+ScanPool& TestPool()
+{
+  static ScanPool pool(4);
+  return pool;
+}
+
+ScanResult ScanAndWait(const std::filesystem::path& root, const ScanOptions& options = {})
+{
+  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  REQUIRE(job.IsFinished());
+  CHECK_FALSE(job.IsCancelled());
+  return job.Snapshot();
+}
+
+// 列挙 API (Native / Win32) と並列数の組み合わせ
+ScanOptions GenerateEngine()
+{
+  return GENERATE(ScanOptions{ true, 0 }, ScanOptions{ true, 1 }, ScanOptions{ false, 0 }, ScanOptions{ false, 1 });
+}
+
+} // namespace
+
+TEST_CASE("ScanJob totals files, folders and sizes recursively", "[scanner]")
+{
+  const ScanOptions options = GenerateEngine();
+  CAPTURE(options.use_native_api, options.max_workers);
+  TempDir temp;
+  const auto& root = temp.path();
+  CreateSizedFile(root / L"a.bin", 5000);
+  CreateSizedFile(root / L"b.bin", 10000);
+  std::filesystem::create_directories(root / L"sub1" / L"deep");
+  std::filesystem::create_directory(root / L"sub2");
+  CreateSizedFile(root / L"sub1" / L"c.bin", 4096);
+  CreateSizedFile(root / L"sub1" / L"deep" / L"d.bin", 12345);
+
+  const ScanResult result = ScanAndWait(root, options);
+  CHECK(result.file_count == 4);
+  CHECK(result.folder_count == 3);
+  CHECK(result.total_bytes == 5000 + 10000 + 4096 + 12345);
+  // どのファイルも MFT に収まらない大きさなので、割り当てサイズは論理サイズ以上になる
+  CHECK(result.allocated_bytes >= result.total_bytes);
+  CHECK_FALSE(result.is_partial);
+}
+
+TEST_CASE("ScanJob handles an empty folder", "[scanner]")
+{
+  TempDir temp;
+  const ScanResult result = ScanAndWait(temp.path());
+  CHECK(result.file_count == 0);
+  CHECK(result.folder_count == 0);
+  CHECK(result.total_bytes == 0);
+  CHECK(result.child_folder_names.empty());
+  CHECK_FALSE(result.has_more_child_folders);
+}
+
+TEST_CASE("ScanJob keeps up to three direct child folder names", "[scanner]")
+{
+  TempDir temp;
+  const auto& root = temp.path();
+  const std::vector<std::wstring> names{ L"alpha", L"bravo", L"charlie", L"delta", L"echo" };
+
+  SECTION("more than three children")
+  {
+    for (const auto& name : names)
+    {
+      std::filesystem::create_directory(root / name);
+    }
+    // 孫フォルダーは子フォルダー名に含めない
+    std::filesystem::create_directory(root / L"alpha" / L"grandchild");
+
+    const ScanResult result = ScanAndWait(root);
+    REQUIRE(result.child_folder_names.size() == kMaxChildFolderNames);
+    CHECK(result.has_more_child_folders);
+    for (const auto& name : result.child_folder_names)
+    {
+      CHECK(std::ranges::find(names, name) != names.end());
+    }
+    CHECK(result.folder_count == 6);
+  }
+
+  SECTION("exactly three children")
+  {
+    for (size_t i = 0; i < 3; ++i)
+    {
+      std::filesystem::create_directory(root / names[i]);
+    }
+    const ScanResult result = ScanAndWait(root);
+    CHECK(result.child_folder_names.size() == 3);
+    CHECK_FALSE(result.has_more_child_folders);
+  }
+}
+
+TEST_CASE("ScanJob counts junctions but does not follow them", "[scanner]")
+{
+  TempDir temp;
+  const auto root = temp.path() / L"root";
+  const auto outside = temp.path() / L"outside";
+  std::filesystem::create_directories(root);
+  std::filesystem::create_directories(outside);
+  CreateSizedFile(outside / L"big.bin", 1'000'000);
+  CreateSizedFile(root / L"small.bin", 100);
+  CreateJunction(root / L"link", outside);
+
+  const ScanResult result = ScanAndWait(root);
+  CHECK(result.file_count == 1);
+  CHECK(result.total_bytes == 100);
+  CHECK(result.folder_count == 1);
+}
+
+TEST_CASE("ScanJob reports a missing folder as partial", "[scanner]")
+{
+  TempDir temp;
+  const ScanResult result = ScanAndWait(temp.path() / L"missing");
+  CHECK(result.is_partial);
+  CHECK(result.file_count == 0);
+}
+
+TEST_CASE("ScanJob stops when requested", "[scanner]")
+{
+  TempDir temp;
+  for (int i = 0; i < 200; ++i)
+  {
+    const auto dir = temp.path() / std::format(L"dir{:03}", i);
+    std::filesystem::create_directory(dir);
+    CreateSizedFile(dir / L"f.bin", 10);
+  }
+
+  ScanJob job(TestPool(), temp.path().wstring(), 1, nullptr, 0);
+  job.RequestStop();
+  job.Wait();
+  CHECK(job.IsFinished());
+  // 停止が間に合わず完了することもあるので、中断時の集計値は完了時以下であることだけ確かめる
+  CHECK(job.Snapshot().file_count <= 200);
+}
+
+TEST_CASE("All scan engines agree on a wide and deep tree", "[scanner]")
+{
+  TempDir temp;
+  const auto& root = temp.path();
+  // 並列走査で子ディレクトリが他のスレッドへ渡される程度の幅と深さを持たせる
+  uint64_t expected_bytes = 0;
+  uint32_t expected_files = 0;
+  uint32_t expected_folders = 0;
+  for (int group = 0; group < 8; ++group)
+  {
+    for (int dir = 0; dir < 12; ++dir)
+    {
+      const auto path = root / std::format(L"g{}", group) / std::format(L"d{}", dir) / L"leaf";
+      std::filesystem::create_directories(path);
+      for (int file = 0; file < 5; ++file)
+      {
+        const uint64_t size = static_cast<uint64_t>(group * 1000 + dir * 10 + file);
+        CreateSizedFile(path / std::format(L"f{}.bin", file), size);
+        expected_bytes += size;
+        ++expected_files;
+      }
+    }
+  }
+  expected_folders = 8 + 8 * 12 * 2;
+
+  const ScanOptions options = GenerateEngine();
+  CAPTURE(options.use_native_api, options.max_workers);
+  const ScanResult result = ScanAndWait(root, options);
+  CHECK(result.file_count == expected_files);
+  CHECK(result.folder_count == expected_folders);
+  CHECK(result.total_bytes == expected_bytes);
+  CHECK_FALSE(result.is_partial);
+}
+
+TEST_CASE("ScanPool can be destroyed while a scan is running", "[scanner]")
+{
+  TempDir temp;
+  for (int i = 0; i < 100; ++i)
+  {
+    std::filesystem::create_directories(temp.path() / std::format(L"a{}", i) / L"b" / L"c");
+  }
+
+  std::optional<ScanJob> job;
+  {
+    ScanPool pool(2);
+    job.emplace(pool, temp.path().wstring(), 1, nullptr, 0);
+  } // 走査中でもプールの破棄は終了し、ジョブは終了扱いになる
+  CHECK(job->IsFinished());
+}

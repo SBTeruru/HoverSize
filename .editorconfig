@@ -1,4 +1,5 @@
 [*]
+end_of_line=crlf
 cpp_indent_braces=false
 cpp_indent_multi_line_relative_to=innermost_parenthesis
 cpp_indent_within_parentheses=indent
@@ -62,3 +63,7 @@ cpp_wrap_preserve_blocks=one_liners
 # .cu / .cuh では 2 項演算子の前後の空白を書いたまま残す
 [*.{cu,cuh}]
 cpp_space_around_binary_operator=ignore
+
+# シェルスクリプトは bash で実行するため LF にする (.gitattributes と同じ)
+[*.sh]
+end_of_line=lf

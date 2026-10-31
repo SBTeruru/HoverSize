@@ -21,7 +21,7 @@ struct HoverTarget
   std::wstring path; // フォルダーの物理パス
   std::wstring display_name; // エクスプローラー上の表示名
   RECT item_rect{}; // 項目の画面座標上の矩形 (物理ピクセル)
-  DWORD explorer_process_id = 0; // 項目を表示しているエクスプローラーのプロセス ID
+  HWND explorer_window = nullptr; // 項目を表示しているエクスプローラーのトップレベルウィンドウ
   std::optional<CacheKey> cache_key; // 取得できないファイルシステムでは nullopt
 };
 

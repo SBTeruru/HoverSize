@@ -1,6 +1,6 @@
 # HoverSize
 
-エクスプローラーでフォルダーにカーソルを合わせると、配下の合計サイズ・ファイル数・フォルダー数をツールチップで表示する Windows 常駐ユーティリティです。
+エクスプローラーでフォルダーにカーソルを合わせると、配下の合計サイズ (ディスク上のサイズ)・子フォルダー名・ファイル数・フォルダー数をツールチップで表示する Windows 常駐ユーティリティです。
 
 詳細な仕様は [docs/SPECIFICATION.md](docs/SPECIFICATION.md) を参照してください。
 
@@ -12,11 +12,39 @@
 ## ビルド
 
 Visual Studio 2022 / 2026 (C++ によるデスクトップ開発) と CMake 3.25+、Ninja が必要です。
-「x64 Native Tools Command Prompt」から次を実行します。
+「x64 Native Tools Command Prompt」から次を実行します。初回は外部ライブラリを GitHub から取得します。
 
 ```bat
-cmake -G Ninja -B build-clangd -DCMAKE_BUILD_TYPE=Release
-cmake --build build-clangd
+cmake -G Ninja -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release
 ```
 
-`build-clangd\HoverSize.exe` を起動すると、タスクトレイに常駐します。終了はトレイアイコンの右クリックメニューから行います。
+`build-release\HoverSize.exe` を起動すると、タスクトレイに常駐します。終了はトレイアイコンの右クリックメニューから行います。
+
+### 起動引数
+
+| 引数 | 内容 |
+| :--- | :--- |
+| `--renderer=dcomp` | DirectComposition + Direct2D で描画する (既定。初期化に失敗したら GDI) |
+| `--renderer=gdi` | GDI で描画する |
+
+## テストとベンチマーク
+
+CMake のオプションで有効にします (既定はどちらも OFF)。
+
+```bat
+cmake -G Ninja -B build-release -DCMAKE_BUILD_TYPE=Release -DHOVERSIZE_BUILD_TESTS=ON -DHOVERSIZE_BUILD_BENCHMARKS=ON
+cmake --build build-release
+
+rem 単体テスト (Catch2)
+build-release\tests\hoversize_tests.exe
+
+rem ベンチマーク (Google Benchmark)。初回は %TEMP%\HoverSizeBench に 10 万ファイルのテスト用ツリーを作ります
+build-release\bench\hoversize_bench.exe
+
+rem 任意のフォルダーの走査も計測する
+set HOVERSIZE_BENCH_DIR=C:\Program Files
+build-release\bench\hoversize_bench.exe --benchmark_filter=EnvDir
+```
+
+`ctest --test-dir build-release` でもテストを実行できます。

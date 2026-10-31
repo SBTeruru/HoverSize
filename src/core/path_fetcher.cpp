@@ -136,7 +136,7 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
   target.path = std::move(*path);
   target.display_name = std::move(item->name);
   target.item_rect = item->rect;
-  GetWindowThreadProcessId(root, &target.explorer_process_id);
+  target.explorer_window = root;
   return target;
 }
 

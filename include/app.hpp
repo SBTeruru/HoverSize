@@ -3,7 +3,7 @@
 #include "core/cache_manager.hpp"
 #include "core/path_fetcher.hpp"
 #include "core/scanner.hpp"
-#include "ui/overlay_window.hpp"
+#include "ui/overlay.hpp"
 #include "ui/tooltip_suppressor.hpp"
 
 #include <windows.h>
@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <vector>
 
 namespace hoversize
 {
@@ -30,7 +29,7 @@ public:
   App(const App&) = delete;
   App& operator=(const App&) = delete;
 
-  int Run(HINSTANCE instance);
+  int Run(HINSTANCE instance, ui::OverlayRenderer renderer);
 
 private:
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -47,7 +46,6 @@ private:
 
   void StartScan();
   void ClearTarget();
-  void ReapRetiredScans();
   void ShowOverlay();
   ui::OverlayContent BuildContent() const;
 
@@ -61,7 +59,7 @@ private:
   HHOOK mouse_hook_ = nullptr;
   UINT taskbar_created_message_ = 0;
 
-  ui::OverlayWindow overlay_;
+  std::unique_ptr<ui::Overlay> overlay_;
   ui::TooltipSuppressor tooltip_suppressor_;
   core::CacheManager cache_{ 512, std::chrono::seconds(60) };
   std::unique_ptr<core::PathFetcher> fetcher_;
@@ -75,9 +73,9 @@ private:
   bool scanning_ = false;
 
   uint32_t scan_seq_ = 0;
+  // scan_ より先に宣言する (scan_ の破棄後にプールを止める)
+  core::ScanPool scan_pool_;
   std::unique_ptr<core::ScanJob> scan_;
-  // 停止要求済みで終了待ちの走査 (UI スレッドで join を待たないよう、終了してから破棄する)
-  std::vector<std::unique_ptr<core::ScanJob>> retired_scans_;
 };
 
 } // namespace hoversize

@@ -2,12 +2,16 @@
 
 #include <windows.h>
 
+#include <vector>
+
 namespace hoversize::ui
 {
 
-// HoverSize の表示中、エクスプローラー標準のツールチップ (tooltips_class32) を非表示にし続け、二重表示を防ぐ。
+// HoverSize の表示中、そのエクスプローラーウィンドウの標準ツールチップ (tooltips_class32) を画面外へ移し、二重表示を防ぐ。
+// 表示された直後には位置だけを変え、表示状態 (表示・非表示・有効・無効) には触れない。
+// HoverSize を消すときに、画面外で表示されたままのものだけ閉じる。
 // 表示中だけ WinEvent フックを張るので、非表示中はイベントを一切受け取らない。
-// UI スレッド (メッセージループのあるスレッド) からのみ使う。
+// UI スレッド (メッセージループのあるスレッド) からのみ使い、同時に 1 つだけ Start できる。
 class TooltipSuppressor
 {
 public:
@@ -17,16 +21,22 @@ public:
   TooltipSuppressor(const TooltipSuppressor&) = delete;
   TooltipSuppressor& operator=(const TooltipSuppressor&) = delete;
 
-  // process_id のプロセスが表示中・今後表示するツールチップを、Stop() まで非表示にする
-  void Start(DWORD process_id);
+  // explorer_window (トップレベルの CabinetWClass) が表示中・今後表示するツールチップを、Stop() まで画面外へ移す
+  void Start(HWND explorer_window);
   void Stop();
 
 private:
   static void CALLBACK OnWinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object_id, LONG child_id, DWORD thread_id, DWORD time);
-  static BOOL CALLBACK OnEnumWindow(HWND hwnd, LPARAM process_id);
+  static BOOL CALLBACK OnEnumWindow(HWND hwnd, LPARAM self);
+
+  // explorer_window_ の表示中のツールチップなら画面外へ移して記録する
+  void Suppress(HWND tooltip);
+
+  static TooltipSuppressor* active_;
 
   HWINEVENTHOOK hook_ = nullptr;
-  DWORD process_id_ = 0;
+  HWND explorer_window_ = nullptr;
+  std::vector<HWND> moved_; // 画面外へ移したツールチップ
 };
 
 } // namespace hoversize::ui

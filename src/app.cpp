@@ -36,7 +36,7 @@ App::~App()
   instance_ = nullptr;
 }
 
-int App::Run(HINSTANCE instance)
+int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
 {
   hinstance_ = instance;
   instance_ = this;
@@ -53,7 +53,12 @@ int App::Run(HINSTANCE instance)
 
   // トレイアイコンの通知と TaskbarCreated を受けるため、メッセージ専用ではない非表示ウィンドウを使う
   hwnd_ = CreateWindowExW(0, kWindowClass, L"HoverSize", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, this);
-  if (!hwnd_ || !overlay_.Create(instance))
+  if (!hwnd_)
+  {
+    return 1;
+  }
+  overlay_ = ui::CreateOverlay(instance, renderer);
+  if (!overlay_)
   {
     return 1;
   }
@@ -236,7 +241,6 @@ void App::OnPathResolved()
 
 void App::OnScanUpdate(uint32_t job_id)
 {
-  ReapRetiredScans();
   if (!scan_ || scan_->id() != job_id)
   {
     return;
@@ -252,9 +256,9 @@ void App::OnScanUpdate(uint32_t job_id)
     }
     scan_.reset();
   }
-  if (overlay_.IsVisible())
+  if (overlay_->IsVisible())
   {
-    overlay_.Update(BuildContent());
+    overlay_->Update(BuildContent());
   }
 }
 
@@ -284,37 +288,27 @@ void App::StartScan()
 {
   scanning_ = true;
   stats_ = {};
-  scan_ = std::make_unique<core::ScanJob>(target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE);
+  scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE);
 }
 
 void App::ClearTarget()
 {
-  if (scan_)
+  // 破棄で停止を要求する (走査スレッドの終了は待たない)
+  scan_.reset();
+  if (overlay_)
   {
-    scan_->RequestStop();
-    retired_scans_.push_back(std::move(scan_));
+    overlay_->Hide();
   }
-  ReapRetiredScans();
-  overlay_.Hide();
   tooltip_suppressor_.Stop();
   target_.reset();
   stats_ = {};
   scanning_ = false;
 }
 
-void App::ReapRetiredScans()
-{
-  // 終了済みのスレッドだけを破棄する (join は即座に返る)
-  std::erase_if(retired_scans_, [](const std::unique_ptr<core::ScanJob>& job)
-  {
-    return job->IsFinished();
-  });
-}
-
 void App::ShowOverlay()
 {
-  overlay_.Show(BuildContent(), cursor_);
-  tooltip_suppressor_.Start(target_->explorer_process_id);
+  overlay_->Show(BuildContent(), cursor_);
+  tooltip_suppressor_.Start(target_->explorer_window);
 }
 
 ui::OverlayContent App::BuildContent() const

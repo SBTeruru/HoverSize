@@ -1,22 +1,75 @@
 #include "core/scanner.hpp"
 
 #include "core/path_util.hpp"
+#include "nt_api.hpp"
 
-#include <chrono>
+#include <blockingconcurrentqueue.h>
+#include <winioctl.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
-#include <memory>
+#include <memory_resource>
+#include <stop_token>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace hoversize::core
 {
 
+namespace detail
+{
+
+// 1 回の走査で共有する状態。ScanJob と、キュー内・処理中のタスクが shared_ptr で持つ
+struct ScanState
+{
+  std::wstring root;
+  HWND notify_hwnd = nullptr;
+  UINT notify_message = 0;
+  uint32_t id = 0;
+  bool use_native_api = true;
+  uint32_t requested_workers = 0;
+
+  std::stop_source stop;
+  // 同時に使うスレッド数の上限。ルートのタスクがボリュームの種類から決める (それまでは 1)
+  std::atomic<uint32_t> max_workers{ 1 };
+  // 未完了のタスク数 (キュー内 + 処理中)。0 になったら走査の終了
+  std::atomic<uint32_t> outstanding{ 0 };
+  // FileIdExtdDirectoryInfo に対応しない FS (FAT 等) なら true にして FileFullDirectoryInfo を使う
+  std::atomic<bool> use_full_info{ false };
+  std::atomic<uint64_t> last_notify_tick{ 0 };
+
+  std::atomic<uint64_t> total_bytes{ 0 };
+  std::atomic<uint64_t> allocated_bytes{ 0 };
+  std::atomic<uint32_t> file_count{ 0 };
+  std::atomic<uint32_t> folder_count{ 0 };
+  std::atomic<bool> partial{ false };
+  std::atomic<bool> cancelled{ false };
+  std::atomic<bool> finished{ false };
+
+  // 直下の列挙が終わった時点で一度だけ書き込み、child_folders_ready で公開する
+  std::vector<std::wstring> child_folder_names;
+  bool has_more_child_folders = false;
+  std::atomic<bool> child_folders_ready{ false };
+};
+
+} // namespace detail
+
 namespace
 {
 
-constexpr auto kProgressInterval = std::chrono::milliseconds(100);
+using detail::ScanState;
+
 // ネットワークドライブ (SMB) で 1 回に返せる上限に合わせる
-constexpr DWORD kDirectoryBufferSize = 64 * 1024;
+constexpr ULONG kDirectoryBufferSize = 64 * 1024;
+constexpr uint64_t kProgressIntervalMs = 100;
+constexpr uint32_t kMaxPoolThreads = 8;
+// ネットワークドライブは遅延を隠すために並列化するが、サーバーへの負荷を考えて抑える
+constexpr uint32_t kNetworkWorkers = 4;
+// タスクごとの一時メモリ (pmr) の初期領域。超えた分だけヒープから確保する
+constexpr size_t kArenaInitialSize = 16 * 1024;
 
 bool IsDotEntry(std::wstring_view name) noexcept
 {
@@ -24,6 +77,7 @@ bool IsDotEntry(std::wstring_view name) noexcept
 }
 
 // FILE_ID_EXTD_DIR_INFO / FILE_FULL_DIR_INFO の共通部分
+// (NtQueryDirectoryFileEx の FILE_ID_EXTD_DIR_INFORMATION / FILE_FULL_DIR_INFORMATION と同じレイアウト)
 struct DirEntry
 {
   DWORD attributes;
@@ -48,174 +102,501 @@ void ForEachEntry(const std::byte* buffer, Fn&& fn)
   }
 }
 
+enum class ReadStatus
+{
+  kData,
+  kEnd,
+  kError,
+};
+
+// ディレクトリの続きを buffer へ読み込む。full_info には使った情報クラスを返す
+ReadStatus ReadDirectory(ScanState& state, HANDLE directory, std::byte* buffer, bool& full_info)
+{
+  const nt::Api& api = nt::GetApi();
+  while (true)
+  {
+    full_info = state.use_full_info.load(std::memory_order_relaxed);
+    bool unsupported_class = false;
+    if (state.use_native_api && api.query_directory_file_ex)
+    {
+      IO_STATUS_BLOCK io{};
+      const NTSTATUS status = api.query_directory_file_ex(directory, nullptr, nullptr, nullptr, &io, buffer, kDirectoryBufferSize, full_info ? nt::kFileFullDirectoryInformation : nt::kFileIdExtdDirectoryInformation, 0, nullptr);
+      if (status == nt::kStatusNoMoreFiles || status == nt::kStatusNoSuchFile)
+      {
+        return ReadStatus::kEnd;
+      }
+      if (status >= 0)
+      {
+        return io.Information == 0 ? ReadStatus::kEnd : ReadStatus::kData;
+      }
+      unsupported_class = status == nt::kStatusInvalidInfoClass || status == nt::kStatusInvalidParameter || status == nt::kStatusNotSupported;
+    }
+    else
+    {
+      if (GetFileInformationByHandleEx(directory, full_info ? FileFullDirectoryInfo : FileIdExtdDirectoryInfo, buffer, kDirectoryBufferSize))
+      {
+        return ReadStatus::kData;
+      }
+      const DWORD error = GetLastError();
+      if (error == ERROR_NO_MORE_FILES || error == ERROR_FILE_NOT_FOUND)
+      {
+        return ReadStatus::kEnd;
+      }
+      unsupported_class = error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION;
+    }
+
+    if (!unsupported_class || full_info)
+    {
+      return ReadStatus::kError;
+    }
+    // 失敗した呼び出しでは列挙位置が進まないので、同じハンドルのまま情報クラスを切り替えられる
+    state.use_full_info.store(true, std::memory_order_relaxed);
+  }
+}
+
+HANDLE OpenRootDirectory(const std::wstring& root)
+{
+  HANDLE handle = CreateFileW(ToExtendedLengthPath(root).c_str(), FILE_LIST_DIRECTORY | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  return handle == INVALID_HANDLE_VALUE ? nullptr : handle;
+}
+
+// 親ディレクトリのハンドルからの相対名で開く (フルパスの文字列を組み立てない)
+HANDLE OpenChildDirectory(HANDLE parent, std::wstring_view name)
+{
+  const nt::Api& api = nt::GetApi();
+  if (!api.open_file)
+  {
+    return nullptr;
+  }
+
+  const auto bytes = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+  UNICODE_STRING object_name{ bytes, bytes, const_cast<PWSTR>(name.data()) };
+  OBJECT_ATTRIBUTES attributes{};
+  // 列挙で得た名前そのものなので大文字小文字を区別して開く (大文字小文字を区別するフォルダーにも対応)
+  InitializeObjectAttributes(&attributes, &object_name, 0, parent, nullptr);
+  IO_STATUS_BLOCK io{};
+  HANDLE handle = nullptr;
+  const NTSTATUS status = api.open_file(&handle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attributes, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nt::kFileDirectoryFile | nt::kFileSynchronousIoNonalert | nt::kFileOpenForBackupIntent);
+  return status >= 0 ? handle : nullptr;
+}
+
+// ボリュームの種類から同時に使うスレッド数を決める
+uint32_t DetectWorkers(const std::wstring& root, uint32_t pool_threads)
+{
+  std::array<wchar_t, MAX_PATH> volume_path{};
+  if (!GetVolumePathNameW(root.c_str(), volume_path.data(), static_cast<DWORD>(volume_path.size())))
+  {
+    return pool_threads;
+  }
+  if (GetDriveTypeW(volume_path.data()) == DRIVE_REMOTE)
+  {
+    return std::min(kNetworkWorkers, pool_threads);
+  }
+
+  // "C:\" -> "\\?\Volume{...}\" -> 末尾の \ を除くとボリュームそのものを開ける (アクセス権 0 なら管理者権限は不要)
+  std::array<wchar_t, 64> volume_name{};
+  if (!GetVolumeNameForVolumeMountPointW(volume_path.data(), volume_name.data(), static_cast<DWORD>(volume_name.size())))
+  {
+    return pool_threads;
+  }
+  std::wstring device(volume_name.data());
+  if (!device.empty() && device.back() == L'\\')
+  {
+    device.pop_back();
+  }
+  HANDLE volume = CreateFileW(device.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (volume == INVALID_HANDLE_VALUE)
+  {
+    return pool_threads;
+  }
+
+  STORAGE_PROPERTY_QUERY query{};
+  query.PropertyId = StorageDeviceSeekPenaltyProperty;
+  query.QueryType = PropertyStandardQuery;
+  DEVICE_SEEK_PENALTY_DESCRIPTOR descriptor{};
+  DWORD returned = 0;
+  const BOOL ok = DeviceIoControl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &descriptor, sizeof(descriptor), &returned, nullptr);
+  CloseHandle(volume);
+  // HDD は並列に読むとシークが増えて遅くなる
+  return ok && descriptor.IncursSeekPenalty ? 1 : pool_threads;
+}
+
+void PostNotify(const ScanState& state)
+{
+  if (state.notify_hwnd)
+  {
+    PostMessageW(state.notify_hwnd, state.notify_message, state.id, 0);
+  }
+}
+
+void MaybeNotifyProgress(ScanState& state)
+{
+  if (!state.notify_hwnd)
+  {
+    return;
+  }
+  const uint64_t now = GetTickCount64();
+  uint64_t last = state.last_notify_tick.load(std::memory_order_relaxed);
+  // 複数のスレッドが同時に間隔を超えても、通知するのは 1 つだけ
+  if (now - last >= kProgressIntervalMs && state.last_notify_tick.compare_exchange_strong(last, now, std::memory_order_relaxed))
+  {
+    PostNotify(state);
+  }
+}
+
+void PublishChildFolders(ScanState& state, std::vector<std::wstring> names, bool has_more)
+{
+  state.child_folder_names = std::move(names);
+  state.has_more_child_folders = has_more;
+  state.child_folders_ready.store(true, std::memory_order_release);
+}
+
+struct Task
+{
+  std::shared_ptr<ScanState> state; // nullptr ならスレッド終了の合図
+  HANDLE directory = nullptr; // nullptr ならルートを開くところから始める
+};
+
+// 走査中のディレクトリ。子ディレクトリ名はタスクごとの pmr 領域に置く
+struct Frame
+{
+  Frame(HANDLE directory, std::pmr::memory_resource* memory)
+    : handle(directory)
+    , names(memory)
+    , spans(memory)
+  {
+  }
+
+  HANDLE handle;
+  std::pmr::vector<wchar_t> names; // 子ディレクトリ名を連結したもの
+  std::pmr::vector<std::pair<uint32_t, uint32_t>> spans; // names 内の (開始位置, 長さ)
+  size_t next = 0; // 次に開く子ディレクトリ
+};
+
 } // namespace
 
-ScanJob::ScanJob(std::wstring root, uint32_t job_id, HWND notify_hwnd, UINT notify_message)
-  : root_(std::move(root))
-  , id_(job_id)
-  , notify_hwnd_(notify_hwnd)
-  , notify_message_(notify_message)
-  , worker_([this](const std::stop_token& stop)
-  {
-    Run(stop);
-  })
+struct ScanPool::Impl
 {
+  explicit Impl(uint32_t threads);
+  ~Impl();
+
+  void Submit(Task task);
+  void WorkerLoop(const std::stop_token& stop);
+  void ProcessTask(Task& task, std::byte* buffer, std::pmr::memory_resource* memory, const std::stop_token& pool_stop);
+  void ListDirectory(ScanState& state, Frame& frame, std::byte* buffer, bool is_root, const std::stop_token& pool_stop);
+  bool ShouldDonate(const ScanState& state) const noexcept;
+  static void FinishTask(const std::shared_ptr<ScanState>& state);
+
+  uint32_t thread_count;
+  moodycamel::BlockingConcurrentQueue<Task> queue;
+  std::atomic<uint32_t> idle_workers{ 0 };
+  std::vector<std::jthread> workers;
+};
+
+ScanPool::Impl::Impl(uint32_t threads)
+  : thread_count(threads)
+{
+  workers.reserve(thread_count);
+  for (uint32_t i = 0; i < thread_count; ++i)
+  {
+    workers.emplace_back([this](const std::stop_token& stop)
+    {
+      WorkerLoop(stop);
+    });
+  }
+}
+
+ScanPool::Impl::~Impl()
+{
+  for (std::jthread& worker : workers)
+  {
+    worker.request_stop();
+  }
+  for (uint32_t i = 0; i < thread_count; ++i)
+  {
+    queue.enqueue(Task{});
+  }
+  workers.clear(); // join
+
+  // 終了の合図より後に積まれたタスクを片付ける
+  Task task;
+  while (queue.try_dequeue(task))
+  {
+    if (task.directory)
+    {
+      CloseHandle(task.directory);
+    }
+    if (task.state)
+    {
+      task.state->cancelled.store(true, std::memory_order_release);
+      FinishTask(task.state);
+    }
+  }
+}
+
+void ScanPool::Impl::Submit(Task task)
+{
+  task.state->outstanding.fetch_add(1, std::memory_order_relaxed);
+  queue.enqueue(std::move(task));
+}
+
+bool ScanPool::Impl::ShouldDonate(const ScanState& state) const noexcept
+{
+  // 手の空いているスレッドがいて、この走査の並列数に余裕があるときだけ子ディレクトリを渡す
+  // (渡さなければ自分で深さ優先に辿るので、開いたままのハンドルは深さ分だけで済む)
+  return idle_workers.load(std::memory_order_relaxed) > queue.size_approx() && state.outstanding.load(std::memory_order_relaxed) < state.max_workers.load(std::memory_order_relaxed);
+}
+
+void ScanPool::Impl::FinishTask(const std::shared_ptr<ScanState>& state)
+{
+  if (state->outstanding.fetch_sub(1, std::memory_order_acq_rel) != 1)
+  {
+    return;
+  }
+  state->finished.store(true, std::memory_order_release);
+  state->finished.notify_all();
+  PostNotify(*state);
+}
+
+void ScanPool::Impl::WorkerLoop(const std::stop_token& stop)
+{
+  const auto buffer = std::make_unique<std::byte[]>(kDirectoryBufferSize); // new[] は 16 バイト境界 (要件は 8 バイト)
+  std::array<std::byte, kArenaInitialSize> arena_initial{};
+  while (true)
+  {
+    Task task;
+    idle_workers.fetch_add(1, std::memory_order_relaxed);
+    queue.wait_dequeue(task);
+    idle_workers.fetch_sub(1, std::memory_order_relaxed);
+    if (!task.state)
+    {
+      break;
+    }
+
+    {
+      std::pmr::monotonic_buffer_resource arena(arena_initial.data(), arena_initial.size());
+      std::pmr::unsynchronized_pool_resource memory(&arena);
+      ProcessTask(task, buffer.get(), &memory, stop);
+    } // タスクで使った一時メモリをまとめて解放する
+    FinishTask(task.state);
+  }
+}
+
+void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory_resource* memory, const std::stop_token& pool_stop)
+{
+  ScanState& state = *task.state;
+  const bool is_root = task.directory == nullptr;
+  if (pool_stop.stop_requested() || state.stop.stop_requested())
+  {
+    if (task.directory)
+    {
+      CloseHandle(task.directory);
+    }
+    state.cancelled.store(true, std::memory_order_release);
+    return;
+  }
+
+  HANDLE first = task.directory;
+  if (is_root)
+  {
+    state.max_workers.store(state.requested_workers ? state.requested_workers : DetectWorkers(state.root, thread_count), std::memory_order_relaxed);
+    first = OpenRootDirectory(state.root);
+    if (!first)
+    {
+      state.partial.store(true, std::memory_order_relaxed);
+      PublishChildFolders(state, {}, false);
+      return;
+    }
+  }
+
+  std::pmr::vector<Frame> stack(memory);
+  stack.emplace_back(first, memory);
+  ListDirectory(state, stack.back(), buffer, is_root, pool_stop);
+  while (!stack.empty())
+  {
+    if (pool_stop.stop_requested() || state.stop.stop_requested())
+    {
+      state.cancelled.store(true, std::memory_order_release);
+      break;
+    }
+
+    Frame& top = stack.back();
+    if (top.next == top.spans.size())
+    {
+      CloseHandle(top.handle);
+      stack.pop_back();
+      continue;
+    }
+    const auto [offset, length] = top.spans[top.next++];
+    HANDLE child = OpenChildDirectory(top.handle, std::wstring_view(top.names.data() + offset, length));
+    if (!child)
+    {
+      state.partial.store(true, std::memory_order_relaxed);
+      continue;
+    }
+    if (ShouldDonate(state))
+    {
+      Submit(Task{ task.state, child });
+      continue;
+    }
+    stack.emplace_back(child, memory); // top は無効になる
+    ListDirectory(state, stack.back(), buffer, false, pool_stop);
+  }
+
+  for (const Frame& frame : stack)
+  {
+    CloseHandle(frame.handle);
+  }
+}
+
+void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* buffer, bool is_root, const std::stop_token& pool_stop)
+{
+  uint64_t total_bytes = 0;
+  uint64_t allocated_bytes = 0;
+  uint32_t file_count = 0;
+  uint32_t folder_count = 0;
+  std::vector<std::wstring> child_names;
+  bool has_more_children = false;
+
+  const auto on_entry = [&](const DirEntry& entry)
+  {
+    if (IsDotEntry(entry.name))
+    {
+      return;
+    }
+    if (entry.attributes & FILE_ATTRIBUTE_DIRECTORY)
+    {
+      ++folder_count;
+      if (is_root)
+      {
+        if (child_names.size() < kMaxChildFolderNames)
+        {
+          child_names.emplace_back(entry.name);
+        }
+        else
+        {
+          has_more_children = true;
+        }
+      }
+      // ジャンクション・シンボリックリンクは辿らない (二重計上と循環を防ぐ)
+      if (!(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+      {
+        frame.spans.emplace_back(static_cast<uint32_t>(frame.names.size()), static_cast<uint32_t>(entry.name.size()));
+        frame.names.insert(frame.names.end(), entry.name.begin(), entry.name.end());
+      }
+    }
+    else
+    {
+      ++file_count;
+      total_bytes += entry.size;
+      allocated_bytes += entry.allocated;
+    }
+  };
+
+  bool full_info = false;
+  while (true)
+  {
+    const ReadStatus status = ReadDirectory(state, frame.handle, buffer, full_info);
+    if (status == ReadStatus::kEnd)
+    {
+      break;
+    }
+    if (status == ReadStatus::kError)
+    {
+      state.partial.store(true, std::memory_order_relaxed);
+      break;
+    }
+    if (full_info)
+    {
+      ForEachEntry<FILE_FULL_DIR_INFO>(buffer, on_entry);
+    }
+    else
+    {
+      ForEachEntry<FILE_ID_EXTD_DIR_INFO>(buffer, on_entry);
+    }
+    if (pool_stop.stop_requested() || state.stop.stop_requested())
+    {
+      break;
+    }
+  }
+
+  // ディレクトリごとにまとめて反映する (エントリごとのアトミック操作を避ける)
+  state.total_bytes.fetch_add(total_bytes, std::memory_order_relaxed);
+  state.allocated_bytes.fetch_add(allocated_bytes, std::memory_order_relaxed);
+  state.file_count.fetch_add(file_count, std::memory_order_relaxed);
+  state.folder_count.fetch_add(folder_count, std::memory_order_relaxed);
+  if (is_root)
+  {
+    PublishChildFolders(state, std::move(child_names), has_more_children);
+  }
+  MaybeNotifyProgress(state);
+}
+
+ScanPool::ScanPool(uint32_t thread_count)
+  : impl_(std::make_unique<Impl>(thread_count != 0 ? thread_count : std::clamp(std::thread::hardware_concurrency(), 1u, kMaxPoolThreads)))
+{
+}
+
+ScanPool::~ScanPool() = default;
+
+uint32_t ScanPool::thread_count() const noexcept
+{
+  return impl_->thread_count;
+}
+
+ScanJob::ScanJob(ScanPool& pool, std::wstring root, uint32_t job_id, HWND notify_hwnd, UINT notify_message, const ScanOptions& options)
+  : state_(std::make_shared<ScanState>())
+  , id_(job_id)
+{
+  state_->root = std::move(root);
+  state_->notify_hwnd = notify_hwnd;
+  state_->notify_message = notify_message;
+  state_->id = job_id;
+  state_->use_native_api = options.use_native_api;
+  state_->requested_workers = options.max_workers;
+  state_->last_notify_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  pool.impl_->Submit(Task{ state_, nullptr });
+}
+
+ScanJob::~ScanJob()
+{
+  RequestStop();
+}
+
+void ScanJob::RequestStop() noexcept
+{
+  state_->stop.request_stop();
+}
+
+bool ScanJob::IsFinished() const noexcept
+{
+  return state_->finished.load(std::memory_order_acquire);
+}
+
+bool ScanJob::IsCancelled() const noexcept
+{
+  return state_->cancelled.load(std::memory_order_acquire);
+}
+
+void ScanJob::Wait() const noexcept
+{
+  state_->finished.wait(false, std::memory_order_acquire);
 }
 
 ScanResult ScanJob::Snapshot() const
 {
   ScanResult result;
-  result.total_bytes = total_bytes_.load(std::memory_order_relaxed);
-  result.allocated_bytes = allocated_bytes_.load(std::memory_order_relaxed);
-  result.file_count = file_count_.load(std::memory_order_relaxed);
-  result.folder_count = folder_count_.load(std::memory_order_relaxed);
-  result.is_partial = partial_.load(std::memory_order_relaxed);
-  if (child_folders_ready_.load(std::memory_order_acquire))
+  result.total_bytes = state_->total_bytes.load(std::memory_order_relaxed);
+  result.allocated_bytes = state_->allocated_bytes.load(std::memory_order_relaxed);
+  result.file_count = state_->file_count.load(std::memory_order_relaxed);
+  result.folder_count = state_->folder_count.load(std::memory_order_relaxed);
+  result.is_partial = state_->partial.load(std::memory_order_relaxed);
+  if (state_->child_folders_ready.load(std::memory_order_acquire))
   {
-    result.child_folder_names = child_folder_names_;
-    result.has_more_child_folders = has_more_child_folders_;
+    result.child_folder_names = state_->child_folder_names;
+    result.has_more_child_folders = state_->has_more_child_folders;
   }
   return result;
-}
-
-void ScanJob::Publish(const ScanResult& result) noexcept
-{
-  total_bytes_.store(result.total_bytes, std::memory_order_relaxed);
-  allocated_bytes_.store(result.allocated_bytes, std::memory_order_relaxed);
-  file_count_.store(result.file_count, std::memory_order_relaxed);
-  folder_count_.store(result.folder_count, std::memory_order_relaxed);
-  partial_.store(result.is_partial, std::memory_order_relaxed);
-}
-
-void ScanJob::Run(const std::stop_token& stop)
-{
-  ScanResult local;
-  bool cancelled = false;
-  bool is_root = true;
-  auto last_notify = std::chrono::steady_clock::now();
-
-  // new[] は 16 バイト境界に揃う (GetFileInformationByHandleEx の要件は 8 バイト境界)
-  const auto buffer = std::make_unique<std::byte[]>(kDirectoryBufferSize);
-  // FileID (128bit) 付きの FileIdExtdDirectoryInfo を優先し、対応しない FS (FAT 等) では FileFullDirectoryInfo を使う
-  FILE_INFO_BY_HANDLE_CLASS info_class = FileIdExtdDirectoryInfo;
-
-  std::vector<std::wstring> pending;
-  pending.push_back(ToExtendedLengthPath(root_));
-
-  while (!pending.empty())
-  {
-    if (stop.stop_requested())
-    {
-      cancelled = true;
-      break;
-    }
-
-    std::wstring dir = std::move(pending.back());
-    pending.pop_back();
-
-    const auto on_entry = [&](const DirEntry& entry)
-    {
-      if (IsDotEntry(entry.name))
-      {
-        return;
-      }
-      if (entry.attributes & FILE_ATTRIBUTE_DIRECTORY)
-      {
-        ++local.folder_count;
-        if (is_root)
-        {
-          if (local.child_folder_names.size() < kMaxChildFolderNames)
-          {
-            local.child_folder_names.emplace_back(entry.name);
-          }
-          else
-          {
-            local.has_more_child_folders = true;
-          }
-        }
-        // ジャンクション・シンボリックリンクは辿らない (二重計上と循環を防ぐ)
-        if (!(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-        {
-          pending.push_back(JoinPath(dir, entry.name));
-        }
-      }
-      else
-      {
-        ++local.file_count;
-        local.total_bytes += entry.size;
-        local.allocated_bytes += entry.allocated;
-      }
-    };
-
-    HANDLE handle = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-    {
-      local.is_partial = true;
-    }
-    else
-    {
-      while (true)
-      {
-        if (!GetFileInformationByHandleEx(handle, info_class, buffer.get(), kDirectoryBufferSize))
-        {
-          const DWORD error = GetLastError();
-          if (error == ERROR_NO_MORE_FILES)
-          {
-            break;
-          }
-          if (info_class == FileIdExtdDirectoryInfo && (error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION))
-          {
-            // 失敗した呼び出しでは列挙位置が進まないので、同じハンドルのまま切り替えられる
-            info_class = FileFullDirectoryInfo;
-            continue;
-          }
-          local.is_partial = true;
-          break;
-        }
-
-        if (info_class == FileIdExtdDirectoryInfo)
-        {
-          ForEachEntry<FILE_ID_EXTD_DIR_INFO>(buffer.get(), on_entry);
-        }
-        else
-        {
-          ForEachEntry<FILE_FULL_DIR_INFO>(buffer.get(), on_entry);
-        }
-        if (stop.stop_requested())
-        {
-          cancelled = true;
-          break;
-        }
-      }
-      CloseHandle(handle);
-    }
-
-    if (is_root)
-    {
-      // 直下の列挙が終わった時点で子フォルダー名を公開する (以降は書き換えない)
-      is_root = false;
-      child_folder_names_ = local.child_folder_names;
-      has_more_child_folders_ = local.has_more_child_folders;
-      child_folders_ready_.store(true, std::memory_order_release);
-    }
-    if (cancelled)
-    {
-      break;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_notify >= kProgressInterval)
-    {
-      last_notify = now;
-      Publish(local);
-      PostMessageW(notify_hwnd_, notify_message_, id_, 0);
-    }
-  }
-
-  Publish(local);
-  cancelled_.store(cancelled, std::memory_order_release);
-  finished_.store(true, std::memory_order_release);
-  PostMessageW(notify_hwnd_, notify_message_, id_, 0);
 }
 
 } // namespace hoversize::core
