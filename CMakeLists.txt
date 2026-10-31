@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(HoverSize VERSION 1.4.0 LANGUAGES CXX RC)
+project(HoverSize VERSION 1.0.0 LANGUAGES CXX RC)
 
 if(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "HoverSize は現在 MSVC (cl.exe) のみ対応しています")

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="SBTeruru.HoverSize" version="0.1.0.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="SBTeruru.HoverSize" version="1.0.0.0" processorArchitecture="amd64"/>
   <!-- 管理者権限を要求しない: 昇格すると通常権限の Explorer の Shell COM を操作できなくなる -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
