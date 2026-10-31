@@ -4,8 +4,8 @@
 
 #include <exdisp.h>
 #include <shlguid.h>
-#include <shlobj.h>
-#include <shobjidl.h>
+#include <shlobj_core.h>
+#include <shobjidl_core.h>
 #include <UIAutomation.h>
 #include <wrl/client.h>
 

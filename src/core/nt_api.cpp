@@ -9,7 +9,7 @@ namespace
 template <typename Fn>
 Fn Resolve(HMODULE module, const char* name) noexcept
 {
-  return reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(module, name)));
+  return reinterpret_cast<Fn>(GetProcAddress(module, name));
 }
 
 } // namespace

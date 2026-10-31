@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -30,6 +31,18 @@ inline void CreateSizedFile(const std::filesystem::path& path, uint64_t size)
   {
     throw std::runtime_error("SetEndOfFile failed");
   }
+}
+
+// optional の値を取り出す。値が無ければ例外でテストを失敗させる
+// (Catch2 の REQUIRE は clang-tidy の bugprone-unchecked-optional-access に検査済みと見なされないため)
+template <typename T>
+const T& Unwrap(const std::optional<T>& value)
+{
+  if (!value)
+  {
+    throw std::runtime_error("optional has no value");
+  }
+  return *value;
 }
 
 // ジャンクションを作る (管理者権限は不要)
@@ -56,14 +69,22 @@ public:
 
   ~TempDir()
   {
-    std::error_code error;
-    std::filesystem::remove_all(path_, error);
+    // 後片付けの失敗 (使用中のファイルなど) はテストの結果に影響させない
+    try
+    {
+      std::error_code error;
+      std::filesystem::remove_all(path_, error);
+    }
+    catch (...)
+    {
+      OutputDebugStringW(L"HoverSize tests: failed to remove a temporary directory");
+    }
   }
 
   TempDir(const TempDir&) = delete;
   TempDir& operator=(const TempDir&) = delete;
 
-  const std::filesystem::path& path() const noexcept
+  [[nodiscard]] const std::filesystem::path& path() const noexcept
   {
     return path_;
   }

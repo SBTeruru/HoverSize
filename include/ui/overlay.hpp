@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,10 +32,10 @@ public:
   // 表示位置の基準を保ったまま内容だけ更新する
   virtual void Update(const OverlayContent& content) = 0;
   virtual void Hide() = 0;
-  virtual bool IsVisible() const noexcept = 0;
+  [[nodiscard]] virtual bool IsVisible() const noexcept = 0;
 };
 
-enum class OverlayRenderer
+enum class OverlayRenderer : uint8_t
 {
   kAuto, // DirectComposition を試し、使えなければ GDI
   kDirectComposition,

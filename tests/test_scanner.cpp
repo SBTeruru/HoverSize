@@ -170,7 +170,7 @@ TEST_CASE("All scan engines agree on a wide and deep tree", "[scanner]")
       std::filesystem::create_directories(path);
       for (int file = 0; file < 5; ++file)
       {
-        const uint64_t size = static_cast<uint64_t>(group * 1000 + dir * 10 + file);
+        const auto size = (static_cast<uint64_t>(group) * 1000) + (static_cast<uint64_t>(dir) * 10) + static_cast<uint64_t>(file);
         CreateSizedFile(path / std::format(L"f{}.bin", file), size);
         expected_bytes += size;
         ++expected_files;

@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,7 @@ struct Palette
 // Windows のアプリモード (ライト / ダーク) に合わせた配色
 const Palette& CurrentPalette();
 
-enum class LineStyle
+enum class LineStyle : uint8_t
 {
   kTitle,
   kBody,

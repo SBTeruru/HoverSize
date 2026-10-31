@@ -1,7 +1,5 @@
 #include "app.hpp"
 
-#include <windows.h>
-
 #include <string_view>
 
 namespace

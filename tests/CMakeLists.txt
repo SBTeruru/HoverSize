@@ -13,6 +13,7 @@ add_executable(hoversize_tests
   test_file_info.cpp
   test_path_util.cpp
   test_scanner.cpp
+  test_usn_monitor.cpp
 )
 
 target_link_libraries(hoversize_tests PRIVATE

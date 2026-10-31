@@ -17,9 +17,16 @@ constexpr wchar_t kWindowClass[] = L"HoverSize.Main";
 constexpr UINT WM_APP_PATH_RESOLVED = WM_APP + 1;
 constexpr UINT WM_APP_SCAN_UPDATE = WM_APP + 2;
 constexpr UINT WM_APP_TRAY = WM_APP + 3;
+constexpr UINT WM_APP_CACHE_INVALIDATED = WM_APP + 4;
 
 constexpr UINT_PTR kDebounceTimerId = 1;
 constexpr UINT kDebounceMs = 200;
+// 期限切れのキャッシュを消し、キャッシュの無くなったボリュームの監視をやめる間隔
+constexpr UINT_PTR kMaintenanceTimerId = 2;
+constexpr UINT kMaintenanceMs = 60'000;
+// USN ジャーナルで変更を追跡しているボリュームのキャッシュの TTL。変更は通知で無効化されるので長くてよいが、
+// 通知を取りこぼした場合に備えて無期限にはしない (追跡していないボリュームは CacheManager の既定の 60 秒)
+constexpr auto kWatchedCacheTtl = std::chrono::minutes(10);
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kMenuExit = 1;
 
@@ -64,6 +71,7 @@ int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
   }
 
   fetcher_ = std::make_unique<core::PathFetcher>(hwnd_, WM_APP_PATH_RESOLVED);
+  usn_monitor_ = std::make_unique<core::UsnMonitor>(hwnd_, WM_APP_CACHE_INVALIDATED);
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
   AddTrayIcon();
 
@@ -85,6 +93,7 @@ int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
   UnhookWindowsHookEx(mouse_hook_);
   mouse_hook_ = nullptr;
   fetcher_.reset();
+  usn_monitor_.reset();
   return static_cast<int>(msg.wParam);
 }
 
@@ -142,6 +151,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
     {
       OnDebounceElapsed();
     }
+    else if (wparam == kMaintenanceTimerId)
+    {
+      OnMaintenance();
+    }
     return 0;
   case WM_APP_PATH_RESOLVED:
     OnPathResolved();
@@ -149,11 +162,15 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
   case WM_APP_SCAN_UPDATE:
     OnScanUpdate(static_cast<uint32_t>(wparam));
     return 0;
+  case WM_APP_CACHE_INVALIDATED:
+    OnCacheInvalidated();
+    return 0;
   case WM_APP_TRAY:
     OnTrayIcon(lparam);
     return 0;
   case WM_DESTROY:
     KillTimer(hwnd_, kDebounceTimerId);
+    KillTimer(hwnd_, kMaintenanceTimerId);
     RemoveTrayIcon();
     ClearTarget();
     PostQuitMessage(0);
@@ -256,9 +273,10 @@ void App::OnScanUpdate(uint32_t job_id)
   if (scan_->IsFinished())
   {
     scanning_ = false;
-    if (!scan_->IsCancelled() && target_ && target_->cache_key)
+    // 走査中に中身が変わった結果は古いのでキャッシュしない (表示はする。次のホバーで走査し直す)
+    if (!scan_->IsCancelled() && !scan_stale_ && target_ && target_->cache_key)
     {
-      cache_.Store(*target_->cache_key, stats_);
+      cache_.Store(*target_->cache_key, stats_, CacheTtlFor(target_->cache_key->volume_serial));
     }
     scan_.reset();
   }
@@ -292,9 +310,80 @@ void App::OnTrayIcon(LPARAM lparam)
 
 void App::StartScan()
 {
+  if (!target_)
+  {
+    return;
+  }
+  // 走査の開始より前に追跡を始めておけば、走査中の変更も通知される
+  if (const auto& key = target_->cache_key)
+  {
+    usn_monitor_->Watch(target_->path, key->volume_serial);
+    if (!maintenance_timer_)
+    {
+      SetTimer(hwnd_, kMaintenanceTimerId, kMaintenanceMs, nullptr);
+      maintenance_timer_ = true;
+    }
+  }
+  scan_start_tick_ = GetTickCount64();
+  scan_stale_ = false;
   scanning_ = true;
   stats_ = {};
   scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE);
+}
+
+std::chrono::milliseconds App::CacheTtlFor(uint64_t volume_serial) const
+{
+  // 走査を始めた時点で追跡が有効なら、走査中・走査後の変更はすべて通知されるので長い TTL にできる。
+  // 追跡できない (FAT・ネットワーク・ジャーナル無効など) か、走査の途中で追跡が始まったなら短い TTL にする
+  const auto since = usn_monitor_->WatchingSince(volume_serial);
+  if (since && *since <= scan_start_tick_)
+  {
+    return kWatchedCacheTtl;
+  }
+  return std::chrono::seconds(60);
+}
+
+void App::OnCacheInvalidated()
+{
+  const core::Invalidations invalidations = usn_monitor_->TakeInvalidations();
+  const std::optional<core::CacheKey> target_key = target_ && !target_->file ? target_->cache_key : std::nullopt;
+  bool target_changed = false;
+  for (const core::CacheKey& key : invalidations.keys)
+  {
+    cache_.Invalidate(key);
+    target_changed |= target_key && *target_key == key;
+  }
+  for (const uint64_t volume : invalidations.volumes)
+  {
+    cache_.InvalidateVolume(volume);
+    target_changed |= target_key && target_key->volume_serial == volume;
+  }
+
+  // 走査中のフォルダーの中身が変わったら、その結果はキャッシュしない。
+  // 表示中の値はそのままにし、次のホバーで走査し直す (中身が頻繁に変わるフォルダーで走査が止まらなくなるのを避ける)
+  if (target_changed && scan_)
+  {
+    scan_stale_ = true;
+  }
+}
+
+void App::OnMaintenance()
+{
+  cache_.PurgeExpired();
+  // キャッシュの無くなったボリュームは、変更を追跡する意味が無いので監視をやめる (追跡できなかったボリュームも、次の走査で判定し直す)
+  const std::optional<uint64_t> scanning_volume = scan_ && target_ && target_->cache_key ? std::optional(target_->cache_key->volume_serial) : std::nullopt;
+  for (const uint64_t volume : usn_monitor_->WatchedVolumes())
+  {
+    if (!cache_.HasVolume(volume) && volume != scanning_volume)
+    {
+      usn_monitor_->Unwatch(volume);
+    }
+  }
+  if (usn_monitor_->WatchedVolumes().empty())
+  {
+    KillTimer(hwnd_, kMaintenanceTimerId);
+    maintenance_timer_ = false;
+  }
 }
 
 void App::ClearTarget()
@@ -313,6 +402,10 @@ void App::ClearTarget()
 
 void App::ShowOverlay()
 {
+  if (!target_)
+  {
+    return;
+  }
   overlay_->Show(BuildContent(), cursor_);
   tooltip_suppressor_.Start(target_->explorer_window);
 }

@@ -3,6 +3,7 @@
 #include "core/cache_manager.hpp"
 #include "core/path_fetcher.hpp"
 #include "core/scanner.hpp"
+#include "core/usn_monitor.hpp"
 #include "ui/overlay.hpp"
 #include "ui/tooltip_suppressor.hpp"
 
@@ -20,6 +21,7 @@ namespace hoversize
 //
 //   マウス移動 ─► 200ms 静止 ─► PathFetcher (UIA + COM) ─► CacheManager ─┬─ Hit ─► Overlay
 //                                                                         └─ Miss ─► ScanJob ─► Overlay
+//   UsnMonitor (USN ジャーナル) ─► 変更のあったフォルダーとその祖先のキャッシュを無効化 (次のホバーで走査し直す)
 class App
 {
 public:
@@ -42,12 +44,15 @@ private:
   void OnDebounceElapsed();
   void OnPathResolved();
   void OnScanUpdate(uint32_t job_id);
+  void OnCacheInvalidated();
+  void OnMaintenance();
   void OnTrayIcon(LPARAM lparam);
 
   void StartScan();
+  [[nodiscard]] std::chrono::milliseconds CacheTtlFor(uint64_t volume_serial) const;
   void ClearTarget();
   void ShowOverlay();
-  ui::OverlayContent BuildContent() const;
+  [[nodiscard]] ui::OverlayContent BuildContent() const;
 
   void AddTrayIcon();
   void RemoveTrayIcon();
@@ -61,8 +66,11 @@ private:
 
   std::unique_ptr<ui::Overlay> overlay_;
   ui::TooltipSuppressor tooltip_suppressor_;
+  // TTL を指定しない Store() は、変更を追跡していないボリューム向けの短い TTL になる
   core::CacheManager cache_{ 512, std::chrono::seconds(60) };
   std::unique_ptr<core::PathFetcher> fetcher_;
+  std::unique_ptr<core::UsnMonitor> usn_monitor_;
+  bool maintenance_timer_ = false;
 
   POINT cursor_{};
   uint32_t request_seq_ = 0;
@@ -71,6 +79,8 @@ private:
   std::optional<core::HoverTarget> target_;
   core::ScanResult stats_;
   bool scanning_ = false;
+  bool scan_stale_ = false; // 走査中に中身が変わった (結果をキャッシュしない)
+  uint64_t scan_start_tick_ = 0;
 
   uint32_t scan_seq_ = 0;
   // scan_ より先に宣言する (scan_ の破棄後にプールを止める)

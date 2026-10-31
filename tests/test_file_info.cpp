@@ -16,19 +16,19 @@ TEST_CASE("QueryFileInfo returns size, allocation, time and type", "[file_info]"
   const auto path = temp.path() / L"report.txt";
   CreateSizedFile(path, 10000);
 
-  const auto info = QueryFileInfo(path.wstring());
-  REQUIRE(info.has_value());
-  CHECK(info->size == 10000);
+  const auto result = QueryFileInfo(path.wstring());
+  const FileInfo& info = hoversize::testing::Unwrap(result);
+  CHECK(info.size == 10000);
   // MFT に収まらない大きさなので、割り当てサイズは論理サイズ以上になる
-  CHECK(info->allocated_bytes >= info->size);
-  CHECK(info->extension == L".txt");
-  CHECK_FALSE(info->type_name.empty());
+  CHECK(info.allocated_bytes >= info.size);
+  CHECK(info.extension == L".txt");
+  CHECK_FALSE(info.type_name.empty());
 
   // 更新日時はファイルシステムの値と一致する
   WIN32_FILE_ATTRIBUTE_DATA data{};
   REQUIRE(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data));
-  CHECK(info->last_write_time.dwLowDateTime == data.ftLastWriteTime.dwLowDateTime);
-  CHECK(info->last_write_time.dwHighDateTime == data.ftLastWriteTime.dwHighDateTime);
+  CHECK(info.last_write_time.dwLowDateTime == data.ftLastWriteTime.dwLowDateTime);
+  CHECK(info.last_write_time.dwHighDateTime == data.ftLastWriteTime.dwHighDateTime);
 }
 
 TEST_CASE("QueryFileInfo handles a file without an extension", "[file_info]")
@@ -37,10 +37,10 @@ TEST_CASE("QueryFileInfo handles a file without an extension", "[file_info]")
   const auto path = temp.path() / L"README";
   CreateSizedFile(path, 0);
 
-  const auto info = QueryFileInfo(path.wstring());
-  REQUIRE(info.has_value());
-  CHECK(info->size == 0);
-  CHECK(info->extension.empty());
+  const auto result = QueryFileInfo(path.wstring());
+  const FileInfo& info = hoversize::testing::Unwrap(result);
+  CHECK(info.size == 0);
+  CHECK(info.extension.empty());
 }
 
 TEST_CASE("QueryFileInfo ignores dots in folder names", "[file_info]")
@@ -50,9 +50,9 @@ TEST_CASE("QueryFileInfo ignores dots in folder names", "[file_info]")
   std::filesystem::create_directory(dir);
   CreateSizedFile(dir / L"Makefile", 1);
 
-  const auto info = QueryFileInfo((dir / L"Makefile").wstring());
-  REQUIRE(info.has_value());
-  CHECK(info->extension.empty());
+  const auto result = QueryFileInfo((dir / L"Makefile").wstring());
+  const FileInfo& info = hoversize::testing::Unwrap(result);
+  CHECK(info.extension.empty());
 }
 
 TEST_CASE("QueryFileInfo rejects folders and missing files", "[file_info]")

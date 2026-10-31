@@ -53,7 +53,7 @@ public:
   ScanPool(const ScanPool&) = delete;
   ScanPool& operator=(const ScanPool&) = delete;
 
-  uint32_t thread_count() const noexcept;
+  [[nodiscard]] uint32_t thread_count() const noexcept;
 
 private:
   friend class ScanJob;
@@ -73,18 +73,18 @@ public:
   ScanJob(const ScanJob&) = delete;
   ScanJob& operator=(const ScanJob&) = delete;
 
-  uint32_t id() const noexcept
+  [[nodiscard]] uint32_t id() const noexcept
   {
     return id_;
   }
 
   // 走査はディレクトリごと (および列挙バッファーごと) に停止要求を確認する
   void RequestStop() noexcept;
-  bool IsFinished() const noexcept;
-  bool IsCancelled() const noexcept;
+  [[nodiscard]] bool IsFinished() const noexcept;
+  [[nodiscard]] bool IsCancelled() const noexcept;
   // 走査の終了 (完了・中断) まで待つ。テスト・ベンチマーク用 (UI スレッドからは呼ばない)
   void Wait() const noexcept;
-  ScanResult Snapshot() const;
+  [[nodiscard]] ScanResult Snapshot() const;
 
 private:
   std::shared_ptr<detail::ScanState> state_;

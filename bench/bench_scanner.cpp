@@ -15,6 +15,7 @@
 #include <benchmark/benchmark.h>
 
 #include <array>
+#include <exception>
 #include <string>
 
 using namespace hoversize::core;
@@ -56,23 +57,42 @@ void BM_ScanTree(benchmark::State& state)
 
 BENCHMARK(BM_ScanTree)->ArgsProduct({ { 10'000, 100'000 }, { 0, 1, 2 } })->Unit(benchmark::kMillisecond)->UseRealTime();
 
-const bool kEnvDirRegistered = []
+void BM_ScanEnvDir(benchmark::State& state, const std::wstring& root, size_t engine)
 {
-  std::array<wchar_t, 32768> buffer{};
-  const DWORD length = GetEnvironmentVariableW(L"HOVERSIZE_BENCH_DIR", buffer.data(), static_cast<DWORD>(buffer.size()));
-  if (length == 0 || length >= buffer.size())
+  try
+  {
+    RunScanBenchmark(state, root, kEngines[engine]);
+  }
+  catch (const std::exception& error)
+  {
+    state.SkipWithError(error.what());
+  }
+}
+
+// 静的初期化で例外を出さないよう、登録に失敗したら登録しないだけにする
+bool RegisterEnvDirBenchmarks() noexcept
+{
+  try
+  {
+    std::array<wchar_t, 32768> buffer{};
+    const DWORD length = GetEnvironmentVariableW(L"HOVERSIZE_BENCH_DIR", buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (length == 0 || length >= buffer.size())
+    {
+      return false;
+    }
+    const std::wstring root(buffer.data(), length);
+    for (size_t engine = 0; engine < kEngines.size(); ++engine)
+    {
+      benchmark::RegisterBenchmark(std::string("BM_ScanEnvDir/") + kEngineNames[engine], BM_ScanEnvDir, root, engine)->Unit(benchmark::kMillisecond)->UseRealTime();
+    }
+    return true;
+  }
+  catch (...)
   {
     return false;
   }
-  const std::wstring root(buffer.data(), length);
-  for (size_t engine = 0; engine < kEngines.size(); ++engine)
-  {
-    benchmark::RegisterBenchmark(std::string("BM_ScanEnvDir/") + kEngineNames[engine], [root, engine](benchmark::State& state)
-    {
-      RunScanBenchmark(state, root, kEngines[engine]);
-    })->Unit(benchmark::kMillisecond)->UseRealTime();
-  }
-  return true;
-}();
+}
+
+const bool kEnvDirRegistered = RegisterEnvDirBenchmarks();
 
 } // namespace

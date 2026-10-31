@@ -40,11 +40,11 @@ TEST_CASE("CacheManager returns stored results", "[cache]")
   CHECK_FALSE(cache.Find(MakeKey(1)).has_value());
 
   cache.Store(MakeKey(1), MakeStats(100));
-  const auto found = cache.Find(MakeKey(1));
-  REQUIRE(found.has_value());
-  CHECK(found->total_bytes == 100);
-  CHECK(found->allocated_bytes == 200);
-  CHECK(found->child_folder_names == std::vector<std::wstring>{ L"child" });
+  const auto result = cache.Find(MakeKey(1));
+  const ScanResult& found = hoversize::testing::Unwrap(result);
+  CHECK(found.total_bytes == 100);
+  CHECK(found.allocated_bytes == 200);
+  CHECK(found.child_folder_names == std::vector<std::wstring>{ L"child" });
   CHECK_FALSE(cache.Find(MakeKey(2)).has_value());
 }
 
@@ -53,7 +53,8 @@ TEST_CASE("CacheManager overwrites an existing entry", "[cache]")
   CacheManager cache(4, std::chrono::seconds(60));
   cache.Store(MakeKey(1), MakeStats(100));
   cache.Store(MakeKey(1), MakeStats(300));
-  CHECK(cache.Find(MakeKey(1))->total_bytes == 300);
+  const auto result = cache.Find(MakeKey(1));
+  CHECK(hoversize::testing::Unwrap(result).total_bytes == 300);
 }
 
 TEST_CASE("CacheManager evicts the least recently used entry", "[cache]")
@@ -96,4 +97,51 @@ TEST_CASE("QueryCacheKey identifies folders by FileID", "[cache]")
   CHECK(CacheKeyHash{}(*a1) == CacheKeyHash{}(*a2));
 
   CHECK_FALSE(QueryCacheKey((temp.path() / L"missing").wstring()).has_value());
+}
+
+TEST_CASE("CacheManager invalidates a single entry", "[cache]")
+{
+  CacheManager cache(4, std::chrono::seconds(60));
+  cache.Store(MakeKey(1), MakeStats(1));
+  cache.Store(MakeKey(2), MakeStats(2));
+
+  cache.Invalidate(MakeKey(1));
+  CHECK_FALSE(cache.Find(MakeKey(1)).has_value());
+  CHECK(cache.Find(MakeKey(2)).has_value());
+  // 無いキーの無効化は何もしない
+  cache.Invalidate(MakeKey(9));
+  CHECK(cache.size() == 1);
+}
+
+TEST_CASE("CacheManager invalidates every entry on a volume", "[cache]")
+{
+  CacheManager cache(8, std::chrono::seconds(60));
+  CacheKey other_volume = MakeKey(3);
+  other_volume.volume_serial = 2;
+  cache.Store(MakeKey(1), MakeStats(1));
+  cache.Store(MakeKey(2), MakeStats(2));
+  cache.Store(other_volume, MakeStats(3));
+
+  CHECK(cache.HasVolume(1));
+  cache.InvalidateVolume(1);
+  CHECK_FALSE(cache.HasVolume(1));
+  CHECK_FALSE(cache.Find(MakeKey(1)).has_value());
+  CHECK_FALSE(cache.Find(MakeKey(2)).has_value());
+  CHECK(cache.Find(other_volume).has_value());
+}
+
+TEST_CASE("CacheManager honors per-entry TTL", "[cache]")
+{
+  // 変更を追跡できないボリュームは短い TTL、追跡しているボリュームは長い TTL で保存する
+  CacheManager cache(8, std::chrono::hours(1));
+  cache.Store(MakeKey(1), MakeStats(1), std::chrono::milliseconds(1));
+  cache.Store(MakeKey(2), MakeStats(2), std::chrono::hours(1));
+  cache.Store(MakeKey(3), MakeStats(3)); // 既定の TTL
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  CHECK(cache.PurgeExpired() == 1);
+  CHECK(cache.size() == 2);
+  CHECK_FALSE(cache.Find(MakeKey(1)).has_value());
+  CHECK(cache.Find(MakeKey(2)).has_value());
+  CHECK(cache.Find(MakeKey(3)).has_value());
 }

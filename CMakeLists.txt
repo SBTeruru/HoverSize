@@ -45,7 +45,11 @@ FetchContent_Declare(
   GIT_TAG        v1.0.4
   SYSTEM
 )
+# v1.0.4 の CMakeLists.txt は古い cmake_minimum_required (3.10 未満) を使っていて非推奨の警告が出るので、
+# 取り込む間だけ最小バージョンを読み替える
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 FetchContent_MakeAvailable(concurrentqueue)
+unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 # 走査・キャッシュ・パス取得 (アプリ本体・テスト・ベンチマークで共有する)
 add_library(hoversize_core STATIC
@@ -54,6 +58,7 @@ add_library(hoversize_core STATIC
   src/core/nt_api.cpp
   src/core/path_fetcher.cpp
   src/core/scanner.cpp
+  src/core/usn_monitor.cpp
 )
 
 target_include_directories(hoversize_core PUBLIC include)

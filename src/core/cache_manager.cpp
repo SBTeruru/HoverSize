@@ -2,8 +2,7 @@
 
 #include "core/path_util.hpp"
 
-#include <windows.h>
-
+#include <algorithm>
 #include <cstring>
 
 namespace hoversize::core
@@ -45,9 +44,9 @@ std::optional<CacheKey> QueryCacheKey(const std::wstring& path)
   return key;
 }
 
-CacheManager::CacheManager(size_t capacity, std::chrono::milliseconds ttl)
+CacheManager::CacheManager(size_t capacity, std::chrono::milliseconds default_ttl)
   : capacity_(capacity)
-  , ttl_ms_(static_cast<uint64_t>(ttl.count()))
+  , default_ttl_ms_(static_cast<uint64_t>(default_ttl.count()))
 {
 }
 
@@ -60,7 +59,7 @@ std::optional<ScanResult> CacheManager::Find(const CacheKey& key)
   }
 
   const auto entry = found->second;
-  if (GetTickCount64() - entry->node.stored_tick > ttl_ms_)
+  if (GetTickCount64() > entry->node.expire_tick)
   {
     lru_.erase(entry);
     index_.erase(found);
@@ -73,7 +72,12 @@ std::optional<ScanResult> CacheManager::Find(const CacheKey& key)
 
 void CacheManager::Store(const CacheKey& key, const ScanResult& stats)
 {
-  const FolderNode node{ stats, GetTickCount64() };
+  Store(key, stats, std::chrono::milliseconds(default_ttl_ms_));
+}
+
+void CacheManager::Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl)
+{
+  const FolderNode node{ stats, GetTickCount64() + static_cast<uint64_t>(ttl.count()) };
   if (const auto found = index_.find(key); found != index_.end())
   {
     found->second->node = node;
@@ -88,6 +92,60 @@ void CacheManager::Store(const CacheKey& key, const ScanResult& stats)
     index_.erase(lru_.back().key);
     lru_.pop_back();
   }
+}
+
+template <typename Predicate>
+size_t CacheManager::EraseIf(Predicate predicate)
+{
+  size_t erased = 0;
+  for (auto it = lru_.begin(); it != lru_.end();)
+  {
+    if (predicate(*it))
+    {
+      index_.erase(it->key);
+      it = lru_.erase(it);
+      ++erased;
+    }
+    else
+    {
+      ++it;
+    }
+  }
+  return erased;
+}
+
+void CacheManager::Invalidate(const CacheKey& key)
+{
+  if (const auto found = index_.find(key); found != index_.end())
+  {
+    lru_.erase(found->second);
+    index_.erase(found);
+  }
+}
+
+void CacheManager::InvalidateVolume(uint64_t volume_serial)
+{
+  EraseIf([volume_serial](const Entry& entry)
+  {
+    return entry.key.volume_serial == volume_serial;
+  });
+}
+
+size_t CacheManager::PurgeExpired()
+{
+  const uint64_t now = GetTickCount64();
+  return EraseIf([now](const Entry& entry)
+  {
+    return now > entry.node.expire_tick;
+  });
+}
+
+bool CacheManager::HasVolume(uint64_t volume_serial) const
+{
+  return std::ranges::any_of(lru_, [volume_serial](const Entry& entry)
+  {
+    return entry.key.volume_serial == volume_serial;
+  });
 }
 
 } // namespace hoversize::core

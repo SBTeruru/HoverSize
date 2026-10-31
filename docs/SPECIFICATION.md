@@ -1,4 +1,4 @@
-# HoverSize (v1.2) - Technical Specification Document
+# HoverSize (v1.3) - Technical Specification Document
 
 Windows エクスプローラー上でフォルダーにカーソルを合わせると、配下の合計サイズ・ファイル数・フォルダー数を非同期に集計し、カーソル付近にツールチップとして表示する C++23 ネイティブ常駐ユーティリティ。ファイルにカーソルを合わせた場合は、サイズ・更新日時・種類を表示する。
 
@@ -132,7 +132,7 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
                ▲
                │ 無効化 (Invalidation)
 ┌──────────────┴────────────────┐
-│    USN Journal Sync Engine    │  Phase 3。使えない環境では TTL のみで鮮度を保つ
+│    USN Journal Sync Engine    │  ボリュームごとの監視スレッド。使えない環境では TTL のみで鮮度を保つ
 └───────────────────────────────┘
 ```
 
@@ -202,9 +202,12 @@ UIA で「カーソル下の項目名」を、Shell COM で「表示中のフォ
   * FileID を取得できないファイルシステムではキャッシュしない (毎回走査する)。
 * **構造**: TTL 付き LRU (`std::list` + `std::unordered_map`)。UI スレッドからのみ使う。
   * 容量: 512 エントリ
-  * TTL: 60 秒 (USN による無効化が無い環境で、古い値を表示し続けないため)
-  * 時刻は `GetTickCount64()` (32bit tick は 49.7 日で一周するため使わない)
-* **登録条件**: 完了した走査結果のみ登録する。中断した走査は登録しない。アクセス拒否による「概算」の結果は登録する (再走査しても変わらないため)。
+  * TTL はエントリごとに決める (§4.4):
+    * USN ジャーナルで変更を追跡しているボリューム: **10 分** (変更は通知で無効化される。通知を取りこぼした場合に備えて無期限にはしない)
+    * 追跡していない (できない) ボリューム: **60 秒**
+  * 時刻は `GetTickCount64()` (32bit tick は 49.7 日で一周するため使わない)。エントリには期限 (`expire_tick`) を持たせる
+* **登録条件**: 完了した走査結果のみ登録する。中断した走査、および走査中に中身が変わった (無効化の通知を受けた) 走査の結果は登録しない。アクセス拒否による「概算」の結果は登録する (再走査しても変わらないため)。
+* **無効化**: `Invalidate(key)` (1 エントリ)、`InvalidateVolume(serial)` (ボリューム上の全エントリ)、`PurgeExpired()` (期限切れの全エントリ)。
 
 ```cpp
 struct CacheKey
@@ -215,23 +218,40 @@ struct CacheKey
 
 struct FolderNode
 {
-  ScanResult stats;      // total_bytes, file_count, folder_count, is_partial
-  uint64_t stored_tick;  // GetTickCount64()
+  ScanResult stats;      // total_bytes, allocated_bytes, file_count, folder_count, child_folder_names, is_partial
+  uint64_t expire_tick;  // この GetTickCount64() を過ぎたら期限切れ
 };
 ```
 
-### 4.4 USN ジャーナル同期エンジン (Phase 3)
+### 4.4 USN ジャーナル同期エンジン (Cache Invalidation Engine)
 
-USN ジャーナルの用途は **キャッシュの無効化 (Invalidation) のみ** とする。USN レコードにはファイルサイズが含まれず、差分 (Δ) を計算するには全ファイルの旧サイズを保持する必要があり、メモリ目標と両立しないため。
+USN ジャーナルの用途は **キャッシュの無効化 (Invalidation) のみ** とする。USN レコードにはファイルサイズが含まれず、差分 (Δ) を計算するには全ファイルの旧サイズを保持する必要があり、メモリ目標と両立しないため。無効化したフォルダーは、次にホバーしたときに走査し直す。
 
-* **処理**: 変更レコードの `ParentFileReferenceNumber` から該当フォルダーを特定し、そのフォルダーとキャッシュ上の祖先ノードを無効化する。次にホバーしたときに再走査する。
-  * 祖先を辿るため、キャッシュに親 FileID の対応表を持たせる (詳細は Phase 3 で設計)。
-* **待機**: `FSCTL_READ_USN_JOURNAL` の `BytesToWaitFor` で変更が来るまでブロックし、ポーリングしない (アイドル時 CPU 0%)。
-* **権限**: 通常権限で読めるか (`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` 等) を Phase 3 で検証する。
-* **フォールバック**: 次の場合は USN を使わず、TTL のみで鮮度を保つ。
-  * 権限不足でボリュームを開けない
-  * USN ジャーナルが無いファイルシステム (FAT32 / exFAT / ネットワークドライブ)
-  * ジャーナルの無効化・再作成・一周 (`FirstUsn` が既読位置を超えた) を検出した場合は、そのボリュームのキャッシュを全破棄する
+* **権限 (実測で確認)**: 通常権限 (Medium IL) で次のことができる。
+  * ボリューム自体 (`\\.\C:`) はシステムドライブでは開けない (アクセス拒否)。代わりに **ボリュームのルートディレクトリ** を `FILE_READ_ATTRIBUTES` で開く。
+  * `FSCTL_QUERY_USN_JOURNAL` (ルートディレクトリのハンドルで可)。
+  * `FSCTL_READ_USN_JOURNAL` はアクセス拒否。**`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`** (Windows 10 1709 以降) なら読める。ただしレコードの **ファイル名は空** になる (FileID と親の FileID は入っている)。
+  * `OpenFileById` + `FSCTL_READ_FILE_USN_DATA` で、FileID からフォルダーを開いて親の FileID を得られる (1 段あたり約 0.03 ms)。
+* **構成**: ボリュームごとに監視スレッドを 1 つ持つ (`UsnMonitor` / `VolumeWatcher`)。キャッシュキーを持つフォルダーの走査を始めるときに、そのボリュームの監視を始める。
+* **待機**: `BytesToWaitFor = 1` の読み取りで変更が来るまでブロックし、ポーリングしない (変更が無い間の CPU 使用はゼロ)。
+  * 非特権の読み取りで変更を待つ読み取りを **オーバーラップ I/O で行うと `ERROR_INVALID_USER_BUFFER` (1784) で失敗する** (実測)。同期 I/O ならブロックできるので、同期 I/O で待ち、停止時は `CancelSynchronousIo` で取り消す (取り消しの直後に次の読み取りへ入る競合に備え、スレッドが終わるまで繰り返す)。
+  * 変更を受け取ったら処理した後 1 秒待ってから次を読む。短時間の大量の変更は次の読み取りでまとめて受け取る。
+* **対象の変更**: `FILE_CREATE` / `FILE_DELETE` / `DATA_EXTEND` / `DATA_TRUNCATION` / `RENAME_OLD_NAME` / `RENAME_NEW_NAME` / `COMPRESSION_CHANGE` / `STREAM_CHANGE` / `REPARSE_POINT_CHANGE`。
+  * `ReturnOnlyOnClose` は使わない (名前変更の旧名側のレコードにしか、移動元の親フォルダーが載らないため)。
+* **無効化の範囲**:
+  * 変更のあった項目の **親フォルダーから、ボリュームのルートまでのすべての祖先**。親は `FSCTL_READ_FILE_USN_DATA` で FileID のまま辿る (パス文字列を使わないので、途中のフォルダーの名前変更・移動の影響を受けない)。
+  * フォルダー自身の削除・名前変更 (移動) では、そのフォルダー自身も無効にする。移動では移動元・移動先の両方の祖先を無効にする。
+  * 「FileID → 親の FileID」の対応表 (最大 16,384 件) を持ち、2 回目以降の辿りを速くする。親が変わる変更 (名前変更・削除) を受けたフォルダーは対応表から消す。
+  * USN レコード v2 (64bit FileReferenceNumber) は 128bit FileID の下位 64bit として扱う (NTFS では `FILE_ID_INFO` の値と一致する)。v3 (ReFS 等) はそのまま使う。
+* **TTL との関係**: 走査を始めた時点で追跡が有効だったボリュームの結果だけ長い TTL (10 分) で登録する。最初の走査と同時に監視を始めた場合は、走査の途中から追跡が始まるので短い TTL (60 秒) になる。
+* **監視の停止**: 60 秒ごとに期限切れのキャッシュを消し、キャッシュの無くなったボリュームの監視をやめる (追跡する意味が無いため)。監視中のボリュームが無くなったらこのタイマーも止める。
+* **フォールバック**: 次の場合は USN を使わず、TTL (60 秒) のみで鮮度を保つ (`VolumeWatchState::kUnsupported`)。
+  * ネットワークドライブ (UNC パス・`DRIVE_REMOTE`)
+  * USN ジャーナルが無いファイルシステム (FAT32 / exFAT)、ジャーナルが無効な NTFS
+  * 非特権の読み取りができない (Windows 10 1709 より前など)
+  * ルートディレクトリのボリュームシリアル番号が、キャッシュキーのものと一致しない
+* **記録の欠落**: ジャーナルの一周・作り直しなどで読み取りに失敗したら、どこが変わったか分からないので **そのボリュームのキャッシュをすべて無効にし**、最新の位置から追跡を続ける。3 回続けて失敗したら追跡をあきらめる (フォールバック)。
+* **表示中のフォルダー**: 走査中に中身が変わった場合、その結果はキャッシュしない (表示はする)。表示中の値を自動で走査し直すことはしない (中身が頻繁に変わるフォルダーで走査が止まらなくなるのを避けるため)。
 
 ### 4.5 オーバーレイ描画 (Overlay Renderer)
 
@@ -314,6 +334,15 @@ HoverSize の表示中、同じ項目にエクスプローラー標準の情報�
 * 表示中の値は、表示中のデバイス・サーフェスを含む。待機中は 10 秒後にデバイスを解放した後の値。
 * 走査スレッド 8 本を含む。
 
+USN ジャーナルによる無効化 (Phase 3):
+
+| 項目 | 実測 |
+| :--- | :--- |
+| 変更から無効化の通知まで | 約 1 秒 (まとめて処理する間隔) |
+| 祖先を 1 段辿る (`OpenFileById` + `FSCTL_READ_FILE_USN_DATA`) | 約 0.03 ms |
+| C: を監視中の CPU 使用 (30 秒、バックグラウンドの変更あり) | 全スレッドで 1 tick (15.6 ms) 以下 |
+| C: を監視中のプライベートバイト | 17.7 MB (DirectComposition 表示後) |
+
 ---
 
 ## 6. プロジェクトディレクトリ構成
@@ -337,7 +366,7 @@ HoverSize/
 │   │   ├── path_fetcher.hpp      # UIA + Shell COM によるパス取得
 │   │   ├── path_util.hpp         # \\?\ 変換・パス結合・比較
 │   │   ├── scanner.hpp           # ScanPool (スレッドプール) / ScanJob (非同期走査)
-│   │   └── usn_monitor.hpp       # (Phase 3)
+│   │   └── usn_monitor.hpp       # USN ジャーナルによるキャッシュ無効化
 │   └── ui/
 │       ├── overlay.hpp           # Overlay インターフェースと生成関数
 │       ├── overlay_style.hpp     # 表示内容・配色・配置 (描画方式で共有)
@@ -353,7 +382,7 @@ HoverSize/
 │   │   ├── nt_api.hpp / .cpp     # ntdll の Native API の宣言と実行時取得 (core 内部専用)
 │   │   ├── path_fetcher.cpp
 │   │   ├── scanner.cpp
-│   │   └── usn_monitor.cpp       # (Phase 3)
+│   │   └── usn_monitor.cpp
 │   └── ui/
 │       ├── overlay.cpp           # 描画方式の選択とフォールバック
 │       ├── overlay_factories.hpp # 描画方式ごとの生成関数 (ui 内部専用)
@@ -366,7 +395,8 @@ HoverSize/
 │   ├── test_cache_manager.cpp
 │   ├── test_file_info.cpp
 │   ├── test_path_util.cpp
-│   └── test_scanner.cpp          # 列挙 API × 並列数の全組み合わせで検証
+│   ├── test_scanner.cpp          # 列挙 API × 並列数の全組み合わせで検証
+│   └── test_usn_monitor.cpp      # 変更の検知・祖先の無効化・移動・フォールバック
 └── bench/                        # Google Benchmark (HOVERSIZE_BUILD_BENCHMARKS=ON)
     ├── bench_cache.cpp
     ├── bench_file_info.cpp
@@ -404,7 +434,9 @@ HoverSize/
 * [x] 拡張子を非表示にしている場合の表示名からの解決
 
 ### Phase 3: Real-Time Sync
-* [ ] USN ジャーナル監視によるキャッシュ無効化 (権限・FS 判定とフォールバック)
+* [x] USN ジャーナル監視によるキャッシュ無効化 (非特権の読み取り、FileID で祖先を辿る、フォールバック)
+* [x] 追跡中のボリュームは長い TTL、追跡できないボリュームは短い TTL
+* [x] clang-tidy (`.clangd` と同じチェック) の診断ゼロ
 * [ ] 大規模ディレクトリの走査タイムアウトと「概算」表示
 
 ### Phase 4: 使い勝手

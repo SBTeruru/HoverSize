@@ -29,7 +29,7 @@ public:
   void Update(const OverlayContent& content) override;
   void Hide() override;
 
-  bool IsVisible() const noexcept override
+  [[nodiscard]] bool IsVisible() const noexcept override
   {
     return visible_;
   }

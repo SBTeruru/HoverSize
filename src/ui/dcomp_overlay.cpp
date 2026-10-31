@@ -55,7 +55,7 @@ public:
   void Update(const OverlayContent& content) override;
   void Hide() override;
 
-  bool IsVisible() const noexcept override
+  [[nodiscard]] bool IsVisible() const noexcept override
   {
     return visible_;
   }
@@ -140,7 +140,7 @@ bool DCompOverlay::CreateTextFormats()
   metrics.cbSize = sizeof(metrics);
   SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, 96);
   const LOGFONTW& font = metrics.lfStatusFont;
-  const float size = static_cast<float>(font.lfHeight < 0 ? -font.lfHeight : font.lfHeight);
+  const auto size = static_cast<float>(font.lfHeight < 0 ? -font.lfHeight : font.lfHeight);
   std::array<wchar_t, LOCALE_NAME_MAX_LENGTH> locale{};
   GetUserDefaultLocaleName(locale.data(), static_cast<int>(locale.size()));
 

@@ -35,18 +35,34 @@ std::optional<CacheKey> QueryCacheKey(const std::wstring& path);
 struct FolderNode
 {
   ScanResult stats;
-  uint64_t stored_tick = 0; // GetTickCount64() (32bit tick は 49.7 日で一周するため使わない)
+  uint64_t expire_tick = 0; // この GetTickCount64() を過ぎたら期限切れ (32bit tick は 49.7 日で一周するため使わない)
 };
 
 // TTL 付き LRU キャッシュ。UI スレッドからのみ使う (スレッドセーフではない)。
+// TTL はエントリごとに指定できる (USN ジャーナルで変更を追跡しているボリュームは長く、そうでなければ短くする)。
 class CacheManager
 {
 public:
-  CacheManager(size_t capacity, std::chrono::milliseconds ttl);
+  // default_ttl は TTL を指定しない Store() で使う
+  CacheManager(size_t capacity, std::chrono::milliseconds default_ttl);
 
   // 期限切れのエントリは削除して nullopt を返す
   std::optional<ScanResult> Find(const CacheKey& key);
   void Store(const CacheKey& key, const ScanResult& stats);
+  void Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl);
+
+  // 変更のあったフォルダーのエントリを消す (無ければ何もしない)
+  void Invalidate(const CacheKey& key);
+  // ボリューム上のエントリをすべて消す (変更の記録が欠けて、どこが変わったか分からないとき)
+  void InvalidateVolume(uint64_t volume_serial);
+  // 期限切れのエントリをすべて消し、消した数を返す
+  size_t PurgeExpired();
+  [[nodiscard]] bool HasVolume(uint64_t volume_serial) const;
+
+  [[nodiscard]] size_t size() const noexcept
+  {
+    return lru_.size();
+  }
 
 private:
   struct Entry
@@ -55,8 +71,11 @@ private:
     FolderNode node;
   };
 
+  template <typename Predicate>
+  size_t EraseIf(Predicate predicate);
+
   size_t capacity_;
-  uint64_t ttl_ms_;
+  uint64_t default_ttl_ms_;
   std::list<Entry> lru_; // 先頭が最も最近使ったもの
   std::unordered_map<CacheKey, std::list<Entry>::iterator, CacheKeyHash> index_;
 };

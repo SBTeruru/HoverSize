@@ -43,7 +43,7 @@ std::wstring FormatSize(uint64_t bytes)
     return std::format(L"{} バイト", bytes);
   }
 
-  double value = static_cast<double>(bytes);
+  auto value = static_cast<double>(bytes);
   size_t unit = 0;
   while (value >= 1024.0 && unit + 1 < kUnits.size())
   {

@@ -69,7 +69,7 @@ constexpr uint32_t kMaxPoolThreads = 8;
 // ネットワークドライブは遅延を隠すために並列化するが、サーバーへの負荷を考えて抑える
 constexpr uint32_t kNetworkWorkers = 4;
 // タスクごとの一時メモリ (pmr) の初期領域。超えた分だけヒープから確保する
-constexpr size_t kArenaInitialSize = 16 * 1024;
+constexpr size_t kArenaInitialSize = size_t{ 16 } * 1024;
 
 bool IsDotEntry(std::wstring_view name) noexcept
 {
@@ -102,7 +102,7 @@ void ForEachEntry(const std::byte* buffer, Fn&& fn)
   }
 }
 
-enum class ReadStatus
+enum class ReadStatus : uint8_t
 {
   kData,
   kEnd,
