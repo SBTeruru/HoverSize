@@ -3,6 +3,7 @@
 #include "core/cache_manager.hpp"
 #include "core/path_fetcher.hpp"
 #include "core/scanner.hpp"
+#include "core/settings.hpp"
 #include "core/usn_monitor.hpp"
 #include "ui/overlay.hpp"
 #include "ui/tooltip_suppressor.hpp"
@@ -10,6 +11,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 
@@ -19,9 +21,10 @@ namespace hoversize
 // 常駐アプリ本体。UI スレッドでマウスフック・トレイアイコン・オーバーレイを管理し、
 // パス取得と走査はそれぞれのワーカースレッドに任せる。
 //
-//   マウス移動 ─► 200ms 静止 ─► PathFetcher (UIA + COM) ─► CacheManager ─┬─ Hit ─► Overlay
-//                                                                         └─ Miss ─► ScanJob ─► Overlay
+//   マウス移動 ─► 静止 (debounce_ms) ─► PathFetcher (UIA + COM) ─► CacheManager ─┬─ Hit ─► Overlay
+//                                                                                 └─ Miss ─► ScanJob (scan_timeout_ms) ─► Overlay
 //   UsnMonitor (USN ジャーナル) ─► 変更のあったフォルダーとその祖先のキャッシュを無効化 (次のホバーで走査し直す)
+//   SettingsWatcher ─► config.json の変更を読み直す
 class App
 {
 public:
@@ -31,7 +34,8 @@ public:
   App(const App&) = delete;
   App& operator=(const App&) = delete;
 
-  int Run(HINSTANCE instance, ui::OverlayRenderer renderer);
+  // renderer_override: 起動引数で描画方式を指定されたとき (指定が無ければ config.json の renderer)
+  int Run(HINSTANCE instance, std::optional<ui::OverlayRenderer> renderer_override);
 
 private:
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -47,14 +51,25 @@ private:
   void OnCacheInvalidated();
   void OnMaintenance();
   void OnTrayIcon(LPARAM lparam);
+  void ReloadSettings();
+
+  // トレイメニューの各項目
+  void ShowAbout();
+  void OpenSettingsFile();
+  void ToggleStartup();
+  void SetPaused(bool paused);
 
   void StartScan();
   [[nodiscard]] std::chrono::milliseconds CacheTtlFor(uint64_t volume_serial) const;
   void ClearTarget();
   void ShowOverlay();
   [[nodiscard]] ui::OverlayContent BuildContent() const;
+  void RestartDebounceTimer();
 
+  bool InstallMouseHook();
+  void RemoveMouseHook();
   void AddTrayIcon();
+  void UpdateTrayIcon();
   void RemoveTrayIcon();
 
   static App* instance_;
@@ -62,11 +77,17 @@ private:
   HINSTANCE hinstance_ = nullptr;
   HWND hwnd_ = nullptr;
   HHOOK mouse_hook_ = nullptr;
+  HICON tray_icon_ = nullptr;
   UINT taskbar_created_message_ = 0;
+  bool paused_ = false;
+
+  std::filesystem::path settings_path_;
+  core::Settings settings_;
+  std::unique_ptr<core::SettingsWatcher> settings_watcher_;
 
   std::unique_ptr<ui::Overlay> overlay_;
   ui::TooltipSuppressor tooltip_suppressor_;
-  // TTL を指定しない Store() は、変更を追跡していないボリューム向けの短い TTL になる
+  // TTL は CacheTtlFor() で決めて Store() に渡す
   core::CacheManager cache_{ 512, std::chrono::seconds(60) };
   std::unique_ptr<core::PathFetcher> fetcher_;
   std::unique_ptr<core::UsnMonitor> usn_monitor_;
@@ -75,7 +96,7 @@ private:
   POINT cursor_{};
   uint32_t request_seq_ = 0;
 
-  // 現在ホバー中のフォルダーと、その集計状態
+  // 現在ホバー中の項目と、その集計状態
   std::optional<core::HoverTarget> target_;
   core::ScanResult stats_;
   bool scanning_ = false;

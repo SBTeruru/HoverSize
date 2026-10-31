@@ -26,3 +26,13 @@ TEST_CASE("SamePath ignores case", "[path_util]")
   CHECK_FALSE(SamePath(L"C:\\Users\\Foo", L"C:\\Users\\Bar"));
   CHECK_FALSE(SamePath(L"C:\\Users\\Foo", L"C:\\Users\\Foo2"));
 }
+
+TEST_CASE("IsNetworkPath detects UNC paths", "[path_util]")
+{
+  CHECK(IsNetworkPath(L"\\\\server\\share\\dir"));
+  // \\?\ 形式はローカルのパス
+  CHECK_FALSE(IsNetworkPath(L"\\\\?\\C:\\Windows"));
+  // システムドライブはネットワークドライブではない
+  CHECK_FALSE(IsNetworkPath(L"C:\\Windows"));
+  CHECK_FALSE(IsNetworkPath(L"relative\\path"));
+}

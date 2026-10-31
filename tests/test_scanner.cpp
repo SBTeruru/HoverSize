@@ -203,3 +203,56 @@ TEST_CASE("ScanPool can be destroyed while a scan is running", "[scanner]")
   } // 走査中でもプールの破棄は終了し、ジョブは終了扱いになる
   CHECK(job->IsFinished());
 }
+
+TEST_CASE("ScanJob returns a partial result when the timeout expires", "[scanner][timeout]")
+{
+  // 1 スレッドで 1 万ファイルを走査すると数 ms かかるので、1 ms の制限時間なら途中で打ち切られる
+  const auto root = hoversize::testing::EnsureBenchTree(10'000);
+  ScanOptions options;
+  options.max_workers = 1;
+  options.timeout = std::chrono::milliseconds(1);
+
+  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  const ScanResult result = job.Snapshot();
+  CHECK(job.IsFinished());
+  // 打ち切りは中断ではない (概算の結果としてキャッシュしてよい)
+  CHECK_FALSE(job.IsCancelled());
+  CHECK(result.timed_out);
+  CHECK(result.file_count < 10'000);
+}
+
+TEST_CASE("ScanJob completes normally within the timeout", "[scanner][timeout]")
+{
+  const auto root = hoversize::testing::EnsureBenchTree(10'000);
+  ScanOptions options;
+  options.timeout = std::chrono::seconds(60);
+
+  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  const ScanResult result = job.Snapshot();
+  CHECK_FALSE(result.timed_out);
+  CHECK_FALSE(job.IsCancelled());
+  CHECK(result.file_count == 10'000);
+}
+
+TEST_CASE("ScanJob without a timeout never times out", "[scanner][timeout]")
+{
+  TempDir temp;
+  CreateSizedFile(temp.path() / L"a.bin", 1);
+  const ScanResult result = ScanAndWait(temp.path());
+  CHECK_FALSE(result.timed_out);
+}
+
+TEST_CASE("A stop request is a cancellation, not a timeout", "[scanner][timeout]")
+{
+  const auto root = hoversize::testing::EnsureBenchTree(10'000);
+  ScanOptions options;
+  options.max_workers = 1;
+  options.timeout = std::chrono::seconds(60);
+
+  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  job.RequestStop();
+  job.Wait();
+  CHECK_FALSE(job.Snapshot().timed_out);
+}

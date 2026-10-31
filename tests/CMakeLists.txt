@@ -13,6 +13,8 @@ add_executable(hoversize_tests
   test_file_info.cpp
   test_path_util.cpp
   test_scanner.cpp
+  test_settings.cpp
+  test_startup.cpp
   test_usn_monitor.cpp
 )
 

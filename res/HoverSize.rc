@@ -1,0 +1,39 @@
+// HoverSize のリソース (アイコン・バージョン情報)。UTF-8 で書き、/c 65001 でコンパイルする
+#pragma code_page(65001)
+
+#include <winres.h>
+
+#include "resource.h"
+#include "version.h"
+
+IDI_APP ICON "HoverSize.ico"
+
+VS_VERSION_INFO VERSIONINFO
+  FILEVERSION HOVERSIZE_VERSION_MAJOR, HOVERSIZE_VERSION_MINOR, HOVERSIZE_VERSION_PATCH, HOVERSIZE_VERSION_BUILD
+  PRODUCTVERSION HOVERSIZE_VERSION_MAJOR, HOVERSIZE_VERSION_MINOR, HOVERSIZE_VERSION_PATCH, HOVERSIZE_VERSION_BUILD
+  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+  FILEFLAGS 0
+  FILEOS VOS_NT_WINDOWS32
+  FILETYPE VFT_APP
+  FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    // 日本語 (0x0411)・Unicode (1200)
+    BLOCK "041104B0"
+    BEGIN
+      VALUE "CompanyName", "SBTeruru"
+      VALUE "FileDescription", "HoverSize - エクスプローラーのホバーでフォルダーサイズを表示"
+      VALUE "FileVersion", HOVERSIZE_VERSION_STRING
+      VALUE "InternalName", "HoverSize"
+      VALUE "LegalCopyright", HOVERSIZE_COPYRIGHT
+      VALUE "OriginalFilename", "HoverSize.exe"
+      VALUE "ProductName", "HoverSize"
+      VALUE "ProductVersion", HOVERSIZE_VERSION_STRING
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0411, 1200
+  END
+END

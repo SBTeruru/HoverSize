@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <memory_resource>
 #include <stop_token>
@@ -31,6 +32,8 @@ struct ScanState
   uint32_t id = 0;
   bool use_native_api = true;
   uint32_t requested_workers = 0;
+  // 制限時間 (timeout が 0 なら time_point::max())
+  std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
 
   std::stop_source stop;
   // 同時に使うスレッド数の上限。ルートのタスクがボリュームの種類から決める (それまでは 1)
@@ -47,6 +50,7 @@ struct ScanState
   std::atomic<uint32_t> folder_count{ 0 };
   std::atomic<bool> partial{ false };
   std::atomic<bool> cancelled{ false };
+  std::atomic<bool> timed_out{ false };
   std::atomic<bool> finished{ false };
 
   // 直下の列挙が終わった時点で一度だけ書き込み、child_folders_ready で公開する
@@ -244,6 +248,23 @@ void MaybeNotifyProgress(ScanState& state)
   }
 }
 
+// 停止要求・プールの破棄・制限時間のいずれかで走査をやめるべきか。
+// 制限時間を超えたら timed_out を立ててから停止を要求する (他のスレッドも停止要求を見て止まる)
+bool ShouldStop(ScanState& state, const std::stop_token& pool_stop)
+{
+  if (pool_stop.stop_requested() || state.stop.stop_requested())
+  {
+    return true;
+  }
+  if (std::chrono::steady_clock::now() >= state.deadline)
+  {
+    state.timed_out.store(true, std::memory_order_release);
+    state.stop.request_stop();
+    return true;
+  }
+  return false;
+}
+
 void PublishChildFolders(ScanState& state, std::vector<std::wstring> names, bool has_more)
 {
   state.child_folder_names = std::move(names);
@@ -386,7 +407,7 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
 {
   ScanState& state = *task.state;
   const bool is_root = task.directory == nullptr;
-  if (pool_stop.stop_requested() || state.stop.stop_requested())
+  if (ShouldStop(state, pool_stop))
   {
     if (task.directory)
     {
@@ -414,7 +435,7 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
   ListDirectory(state, stack.back(), buffer, is_root, pool_stop);
   while (!stack.empty())
   {
-    if (pool_stop.stop_requested() || state.stop.stop_requested())
+    if (ShouldStop(state, pool_stop))
     {
       state.cancelled.store(true, std::memory_order_release);
       break;
@@ -514,7 +535,7 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
     {
       ForEachEntry<FILE_ID_EXTD_DIR_INFO>(buffer, on_entry);
     }
-    if (pool_stop.stop_requested() || state.stop.stop_requested())
+    if (ShouldStop(state, pool_stop))
     {
       break;
     }
@@ -554,6 +575,10 @@ ScanJob::ScanJob(ScanPool& pool, std::wstring root, uint32_t job_id, HWND notify
   state_->id = job_id;
   state_->use_native_api = options.use_native_api;
   state_->requested_workers = options.max_workers;
+  if (options.timeout.count() > 0)
+  {
+    state_->deadline = std::chrono::steady_clock::now() + options.timeout;
+  }
   state_->last_notify_tick.store(GetTickCount64(), std::memory_order_relaxed);
   pool.impl_->Submit(Task{ state_, nullptr });
 }
@@ -575,7 +600,7 @@ bool ScanJob::IsFinished() const noexcept
 
 bool ScanJob::IsCancelled() const noexcept
 {
-  return state_->cancelled.load(std::memory_order_acquire);
+  return state_->cancelled.load(std::memory_order_acquire) && !state_->timed_out.load(std::memory_order_acquire);
 }
 
 void ScanJob::Wait() const noexcept
@@ -591,6 +616,7 @@ ScanResult ScanJob::Snapshot() const
   result.file_count = state_->file_count.load(std::memory_order_relaxed);
   result.folder_count = state_->folder_count.load(std::memory_order_relaxed);
   result.is_partial = state_->partial.load(std::memory_order_relaxed);
+  result.timed_out = state_->timed_out.load(std::memory_order_acquire);
   if (state_->child_folders_ready.load(std::memory_order_acquire))
   {
     result.child_folder_names = state_->child_folder_names;

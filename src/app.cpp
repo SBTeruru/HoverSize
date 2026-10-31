@@ -1,9 +1,14 @@
 #include "app.hpp"
 
 #include "core/path_util.hpp"
+#include "core/startup.hpp"
+#include "resource.h"
+#include "version.h"
 
+#include <commctrl.h>
 #include <shellapi.h>
 
+#include <format>
 #include <utility>
 
 namespace hoversize
@@ -18,17 +23,30 @@ constexpr UINT WM_APP_PATH_RESOLVED = WM_APP + 1;
 constexpr UINT WM_APP_SCAN_UPDATE = WM_APP + 2;
 constexpr UINT WM_APP_TRAY = WM_APP + 3;
 constexpr UINT WM_APP_CACHE_INVALIDATED = WM_APP + 4;
+constexpr UINT WM_APP_SETTINGS_CHANGED = WM_APP + 5;
 
 constexpr UINT_PTR kDebounceTimerId = 1;
-constexpr UINT kDebounceMs = 200;
 // 期限切れのキャッシュを消し、キャッシュの無くなったボリュームの監視をやめる間隔
 constexpr UINT_PTR kMaintenanceTimerId = 2;
 constexpr UINT kMaintenanceMs = 60'000;
-// USN ジャーナルで変更を追跡しているボリュームのキャッシュの TTL。変更は通知で無効化されるので長くてよいが、
-// 通知を取りこぼした場合に備えて無期限にはしない (追跡していないボリュームは CacheManager の既定の 60 秒)
-constexpr auto kWatchedCacheTtl = std::chrono::minutes(10);
+// 設定ファイルの変更通知からこの時間待って読み直す (エディターは保存で何度か書き込むことがある)
+constexpr UINT_PTR kSettingsReloadTimerId = 3;
+constexpr UINT kSettingsReloadDelayMs = 300;
+
 constexpr UINT kTrayIconId = 1;
-constexpr UINT kMenuExit = 1;
+
+// トレイメニューの項目 (TrackPopupMenu は UINT で返す)
+constexpr UINT kMenuAbout = 1;
+constexpr UINT kMenuOpenSettings = 2;
+constexpr UINT kMenuStartup = 3;
+constexpr UINT kMenuPause = 4;
+constexpr UINT kMenuExit = 5;
+
+ui::OverlayRenderer ToOverlayRenderer(core::RendererSetting renderer)
+{
+  // "dcomp" は DirectComposition を試し、使えなければ GDI にする
+  return renderer == core::RendererSetting::kGdi ? ui::OverlayRenderer::kGdi : ui::OverlayRenderer::kAuto;
+}
 
 } // namespace
 
@@ -36,17 +54,24 @@ App* App::instance_ = nullptr;
 
 App::~App()
 {
-  if (mouse_hook_)
+  RemoveMouseHook();
+  if (tray_icon_)
   {
-    UnhookWindowsHookEx(mouse_hook_);
+    DestroyIcon(tray_icon_);
   }
   instance_ = nullptr;
 }
 
-int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
+int App::Run(HINSTANCE instance, std::optional<ui::OverlayRenderer> renderer_override)
 {
   hinstance_ = instance;
   instance_ = this;
+
+  settings_path_ = core::DefaultSettingsPath();
+  if (!settings_path_.empty())
+  {
+    settings_ = core::LoadOrCreateSettings(settings_path_);
+  }
 
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
@@ -64,7 +89,7 @@ int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
   {
     return 1;
   }
-  overlay_ = ui::CreateOverlay(instance, renderer);
+  overlay_ = ui::CreateOverlay(instance, renderer_override.value_or(ToOverlayRenderer(settings_.renderer)));
   if (!overlay_)
   {
     return 1;
@@ -72,12 +97,15 @@ int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
 
   fetcher_ = std::make_unique<core::PathFetcher>(hwnd_, WM_APP_PATH_RESOLVED);
   usn_monitor_ = std::make_unique<core::UsnMonitor>(hwnd_, WM_APP_CACHE_INVALIDATED);
+  if (!settings_path_.empty())
+  {
+    settings_watcher_ = std::make_unique<core::SettingsWatcher>(settings_path_, hwnd_, WM_APP_SETTINGS_CHANGED);
+  }
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+  LoadIconMetric(instance, MAKEINTRESOURCEW(IDI_APP), LIM_SMALL, &tray_icon_);
   AddTrayIcon();
 
-  // マウスが動いたときだけ呼ばれるので、静止中の CPU 使用はゼロ
-  mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, instance, 0);
-  if (!mouse_hook_)
+  if (!InstallMouseHook())
   {
     DestroyWindow(hwnd_);
     return 1;
@@ -90,8 +118,8 @@ int App::Run(HINSTANCE instance, ui::OverlayRenderer renderer)
     DispatchMessageW(&msg);
   }
 
-  UnhookWindowsHookEx(mouse_hook_);
-  mouse_hook_ = nullptr;
+  RemoveMouseHook();
+  settings_watcher_.reset();
   fetcher_.reset();
   usn_monitor_.reset();
   return static_cast<int>(msg.wParam);
@@ -155,6 +183,11 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
     {
       OnMaintenance();
     }
+    else if (wparam == kSettingsReloadTimerId)
+    {
+      KillTimer(hwnd_, kSettingsReloadTimerId);
+      ReloadSettings();
+    }
     return 0;
   case WM_APP_PATH_RESOLVED:
     OnPathResolved();
@@ -165,12 +198,16 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
   case WM_APP_CACHE_INVALIDATED:
     OnCacheInvalidated();
     return 0;
+  case WM_APP_SETTINGS_CHANGED:
+    SetTimer(hwnd_, kSettingsReloadTimerId, kSettingsReloadDelayMs, nullptr);
+    return 0;
   case WM_APP_TRAY:
     OnTrayIcon(lparam);
     return 0;
   case WM_DESTROY:
     KillTimer(hwnd_, kDebounceTimerId);
     KillTimer(hwnd_, kMaintenanceTimerId);
+    KillTimer(hwnd_, kSettingsReloadTimerId);
     RemoveTrayIcon();
     ClearTarget();
     PostQuitMessage(0);
@@ -186,11 +223,16 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
   }
 }
 
+void App::RestartDebounceTimer()
+{
+  // 同じ ID で SetTimer し直すとタイマーがリセットされる (= 静止してから debounce_ms 後に発火)
+  SetTimer(hwnd_, kDebounceTimerId, settings_.debounce_ms, nullptr);
+}
+
 void App::OnCursorMoved(POINT pt)
 {
   cursor_ = pt;
-  // 同じ ID で SetTimer し直すとタイマーがリセットされる (= 静止してから kDebounceMs 後に発火)
-  SetTimer(hwnd_, kDebounceTimerId, kDebounceMs, nullptr);
+  RestartDebounceTimer();
 
   // 項目から外れたら表示を消し、走査も打ち切る
   if (target_ && !PtInRect(&target_->item_rect, pt))
@@ -203,15 +245,15 @@ void App::OnMouseAction()
 {
   // クリック (フォルダーを開く等) やスクロールでカーソル下の項目が変わるので、一旦リセットする
   ClearTarget();
-  SetTimer(hwnd_, kDebounceTimerId, kDebounceMs, nullptr);
+  RestartDebounceTimer();
 }
 
 void App::OnDebounceElapsed()
 {
   KillTimer(hwnd_, kDebounceTimerId);
-  if (target_ && PtInRect(&target_->item_rect, cursor_))
+  if (paused_ || (target_ && PtInRect(&target_->item_rect, cursor_)))
   {
-    return; // 同じ項目の上で止まっただけ
+    return; // 一時停止中、または同じ項目の上で止まっただけ
   }
   fetcher_->Request(cursor_, ++request_seq_);
 }
@@ -219,9 +261,9 @@ void App::OnDebounceElapsed()
 void App::OnPathResolved()
 {
   auto result = fetcher_->TakeResult();
-  if (!result || result->request_id != request_seq_)
+  if (paused_ || !result || result->request_id != request_seq_)
   {
-    return; // 新しい要求が出ているので古い結果は捨てる
+    return; // 一時停止中、または新しい要求が出ているので古い結果は捨てる
   }
   if (!result->target)
   {
@@ -233,6 +275,12 @@ void App::OnPathResolved()
   if (!PtInRect(&target.item_rect, cursor_))
   {
     return; // 解決中にカーソルが項目の外へ出た (次の要求が出る)
+  }
+  // ネットワークドライブ上のフォルダーは、設定で許可されていなければ走査しない (表示もしない)
+  if (!target.file && target.on_network && !settings_.enable_network_drives)
+  {
+    ClearTarget();
+    return;
   }
   if (target_ && core::SamePath(target_->path, target.path))
   {
@@ -273,6 +321,7 @@ void App::OnScanUpdate(uint32_t job_id)
   if (scan_->IsFinished())
   {
     scanning_ = false;
+    // 制限時間で打ち切った概算の結果もキャッシュする (大きなフォルダーにホバーするたびに走査し直さないため)。
     // 走査中に中身が変わった結果は古いのでキャッシュしない (表示はする。次のホバーで走査し直す)
     if (!scan_->IsCancelled() && !scan_stale_ && target_ && target_->cache_key)
     {
@@ -293,8 +342,19 @@ void App::OnTrayIcon(LPARAM lparam)
     return;
   }
 
+  const std::wstring current_command = core::CurrentExecutableCommand();
+  // この exe が登録されているときだけチェックを付ける (別の場所の exe が登録されていれば、選ぶとこの exe で登録し直す)
+  const bool startup = core::StartupCommand() == current_command;
+
   HMENU menu = CreatePopupMenu();
-  AppendMenuW(menu, MF_STRING, kMenuExit, L"HoverSize を終了(&X)");
+  AppendMenuW(menu, MF_STRING, kMenuAbout, L"HoverSize について(&A)");
+  AppendMenuW(menu, MF_STRING | (settings_path_.empty() ? MF_GRAYED : 0), kMenuOpenSettings, L"設定ファイルを開く(&S)");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING | (startup ? MF_CHECKED : 0), kMenuStartup, L"Windows 起動時に実行(&W)");
+  AppendMenuW(menu, MF_STRING, kMenuPause, paused_ ? L"再開(&R)" : L"一時停止(&P)");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kMenuExit, L"終了(&X)");
+
   POINT pt{};
   GetCursorPos(&pt);
   // メニュー外のクリックで閉じるには、表示前に前面化が必要
@@ -302,9 +362,98 @@ void App::OnTrayIcon(LPARAM lparam)
   const UINT command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_, nullptr);
   PostMessageW(hwnd_, WM_NULL, 0, 0);
   DestroyMenu(menu);
-  if (command == kMenuExit)
+
+  switch (command)
   {
+  case kMenuAbout:
+    ShowAbout();
+    break;
+  case kMenuOpenSettings:
+    OpenSettingsFile();
+    break;
+  case kMenuStartup:
+    ToggleStartup();
+    break;
+  case kMenuPause:
+    SetPaused(!paused_);
+    break;
+  case kMenuExit:
     DestroyWindow(hwnd_);
+    break;
+  default:
+    break;
+  }
+}
+
+void App::ShowAbout()
+{
+  const std::wstring text = std::format(L"HoverSize {}\n\n"
+                                        L"エクスプローラーでフォルダーやファイルにカーソルを合わせると、サイズなどをツールチップで表示します。\n\n"
+                                        L"設定ファイル: {}\n\n"
+                                        L"Copyright (c) 2026 SBTeruru\nMIT License",
+    HOVERSIZE_VERSION_WSTRING, settings_path_.empty() ? L"(なし)" : settings_path_.wstring());
+  MSGBOXPARAMSW params{};
+  params.cbSize = sizeof(params);
+  params.hwndOwner = hwnd_;
+  params.hInstance = hinstance_;
+  params.lpszText = text.c_str();
+  params.lpszCaption = L"HoverSize について";
+  params.dwStyle = MB_OK | MB_USERICON;
+  params.lpszIcon = MAKEINTRESOURCEW(IDI_APP);
+  MessageBoxIndirectW(&params);
+}
+
+void App::OpenSettingsFile()
+{
+  // 消されていたら既定値で作り直してから開く
+  settings_ = core::LoadOrCreateSettings(settings_path_);
+  // 既定のアプリ (.json の関連付け) で開き、関連付けが無ければメモ帳で開く
+  const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", settings_path_.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  if (result <= 32)
+  {
+    const std::wstring arguments = L"\"" + settings_path_.wstring() + L"\"";
+    ShellExecuteW(hwnd_, L"open", L"notepad.exe", arguments.c_str(), nullptr, SW_SHOWNORMAL);
+  }
+}
+
+void App::ToggleStartup()
+{
+  const std::wstring command = core::CurrentExecutableCommand();
+  const bool enabled = core::StartupCommand() == command;
+  const bool ok = enabled ? core::DisableStartup() : core::EnableStartup(command);
+  if (!ok)
+  {
+    MessageBoxW(hwnd_, L"Windows 起動時の自動実行の設定を変更できませんでした。", L"HoverSize", MB_OK | MB_ICONWARNING);
+  }
+}
+
+void App::SetPaused(bool paused)
+{
+  if (paused_ == paused)
+  {
+    return;
+  }
+  paused_ = paused;
+  if (paused_)
+  {
+    // フック自体を外すので、一時停止中はマウスの入力を一切受け取らない
+    RemoveMouseHook();
+    KillTimer(hwnd_, kDebounceTimerId);
+    ClearTarget();
+  }
+  else
+  {
+    InstallMouseHook();
+  }
+  UpdateTrayIcon();
+}
+
+void App::ReloadSettings()
+{
+  // 書きかけ (JSON として壊れている) の間は今の設定を保つ。描画方式の変更は次の起動から反映する
+  if (auto loaded = core::LoadSettings(settings_path_))
+  {
+    settings_ = *loaded;
   }
 }
 
@@ -328,7 +477,9 @@ void App::StartScan()
   scan_stale_ = false;
   scanning_ = true;
   stats_ = {};
-  scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE);
+  core::ScanOptions options;
+  options.timeout = settings_.scan_timeout();
+  scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE, options);
 }
 
 std::chrono::milliseconds App::CacheTtlFor(uint64_t volume_serial) const
@@ -338,9 +489,9 @@ std::chrono::milliseconds App::CacheTtlFor(uint64_t volume_serial) const
   const auto since = usn_monitor_->WatchingSince(volume_serial);
   if (since && *since <= scan_start_tick_)
   {
-    return kWatchedCacheTtl;
+    return settings_.cache_ttl_watched();
   }
-  return std::chrono::seconds(60);
+  return settings_.cache_ttl_unwatched();
 }
 
 void App::OnCacheInvalidated()
@@ -420,6 +571,25 @@ ui::OverlayContent App::BuildContent() const
   return content;
 }
 
+bool App::InstallMouseHook()
+{
+  // マウスが動いたときだけ呼ばれるので、静止中の CPU 使用はゼロ
+  if (!mouse_hook_)
+  {
+    mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, hinstance_, 0);
+  }
+  return mouse_hook_ != nullptr;
+}
+
+void App::RemoveMouseHook()
+{
+  if (mouse_hook_)
+  {
+    UnhookWindowsHookEx(mouse_hook_);
+    mouse_hook_ = nullptr;
+  }
+}
+
 void App::AddTrayIcon()
 {
   NOTIFYICONDATAW data{};
@@ -428,9 +598,20 @@ void App::AddTrayIcon()
   data.uID = kTrayIconId;
   data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   data.uCallbackMessage = WM_APP_TRAY;
-  data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-  wcscpy_s(data.szTip, L"HoverSize");
+  data.hIcon = tray_icon_ ? tray_icon_ : LoadIconW(nullptr, IDI_APPLICATION);
+  wcscpy_s(data.szTip, paused_ ? L"HoverSize (一時停止中)" : L"HoverSize");
   Shell_NotifyIconW(NIM_ADD, &data);
+}
+
+void App::UpdateTrayIcon()
+{
+  NOTIFYICONDATAW data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = hwnd_;
+  data.uID = kTrayIconId;
+  data.uFlags = NIF_TIP;
+  wcscpy_s(data.szTip, paused_ ? L"HoverSize (一時停止中)" : L"HoverSize");
+  Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 void App::RemoveTrayIcon()

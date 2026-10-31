@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(HoverSize VERSION 0.2.0 LANGUAGES CXX)
+project(HoverSize VERSION 1.4.0 LANGUAGES CXX RC)
 
 if(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "HoverSize は現在 MSVC (cl.exe) のみ対応しています")
@@ -30,12 +30,13 @@ target_compile_definitions(hoversize_options INTERFACE
   NTDDI_VERSION=0x0A000004
 )
 
+# リソースコンパイラ (.rc) には渡さない
 target_compile_options(hoversize_options INTERFACE
-  /W4
-  /permissive-
-  /utf-8
-  /Zc:__cplusplus
-  /Zc:preprocessor
+  $<$<COMPILE_LANGUAGE:CXX>:/W4>
+  $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+  $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
+  $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
+  $<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>
 )
 
 # 並列走査のタスクキュー (ヘッダーオンリー)
@@ -51,6 +52,15 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 FetchContent_MakeAvailable(concurrentqueue)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 
+# 設定ファイル (config.json) の読み書き
+FetchContent_Declare(
+  nlohmann_json
+  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+  URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+  SYSTEM
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 # 走査・キャッシュ・パス取得 (アプリ本体・テスト・ベンチマークで共有する)
 add_library(hoversize_core STATIC
   src/core/cache_manager.cpp
@@ -58,6 +68,8 @@ add_library(hoversize_core STATIC
   src/core/nt_api.cpp
   src/core/path_fetcher.cpp
   src/core/scanner.cpp
+  src/core/settings.cpp
+  src/core/startup.cpp
   src/core/usn_monitor.cpp
 )
 
@@ -69,10 +81,11 @@ target_link_libraries(hoversize_core PUBLIC
   oleaut32
   uuid
   shell32
+  advapi32
 )
 
-# moodycamel のヘッダーは scanner.cpp の内部でだけ使う (公開ヘッダーには出さない)
-target_link_libraries(hoversize_core PRIVATE concurrentqueue)
+# moodycamel / nlohmann のヘッダーは .cpp の内部でだけ使う (公開ヘッダーには出さない)
+target_link_libraries(hoversize_core PRIVATE concurrentqueue nlohmann_json::nlohmann_json)
 
 add_executable(HoverSize WIN32
   src/main.cpp
@@ -83,6 +96,16 @@ add_executable(HoverSize WIN32
   src/ui/overlay_style.cpp
   src/ui/tooltip_suppressor.cpp
   res/HoverSize.manifest
+  res/HoverSize.rc
+)
+
+# バージョン番号は project(VERSION) から生成する (C++ のバージョン表示と .rc の VERSIONINFO で共有する)
+configure_file(res/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h @ONLY)
+target_include_directories(HoverSize PRIVATE res ${CMAKE_CURRENT_BINARY_DIR}/generated)
+# .rc は UTF-8 で書いている。リソースコンパイラは .rc が参照するアイコンの変更を検知しないので、依存関係を明示する
+set_source_files_properties(res/HoverSize.rc PROPERTIES
+  COMPILE_OPTIONS "/c65001"
+  OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/res/HoverSize.ico
 )
 
 target_link_libraries(HoverSize PRIVATE
@@ -97,6 +120,7 @@ target_link_libraries(HoverSize PRIVATE
   dwrite
   dcomp
   dxguid
+  comctl32
 )
 
 if(HOVERSIZE_BUILD_TESTS)

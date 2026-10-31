@@ -1,12 +1,13 @@
 #include "app.hpp"
 
+#include <optional>
 #include <string_view>
 
 namespace
 {
 
-// --renderer=gdi / --renderer=dcomp で描画方式を固定できる (既定は DirectComposition、使えなければ GDI)
-hoversize::ui::OverlayRenderer ParseRenderer(std::wstring_view command_line)
+// --renderer=gdi / --renderer=dcomp で描画方式を固定できる (指定が無ければ config.json の renderer)
+std::optional<hoversize::ui::OverlayRenderer> ParseRenderer(std::wstring_view command_line)
 {
   if (command_line.find(L"--renderer=gdi") != std::wstring_view::npos)
   {
@@ -16,7 +17,7 @@ hoversize::ui::OverlayRenderer ParseRenderer(std::wstring_view command_line)
   {
     return hoversize::ui::OverlayRenderer::kDirectComposition;
   }
-  return hoversize::ui::OverlayRenderer::kAuto;
+  return std::nullopt;
 }
 
 } // namespace

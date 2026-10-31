@@ -174,17 +174,24 @@ std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
   }
 
   const core::ScanResult& stats = content.stats;
-  lines.push_back({ std::format(L"サイズ: {} (ディスク上 {})", FormatSize(stats.total_bytes), FormatSize(stats.allocated_bytes)), LineStyle::kBody });
+  // 制限時間で打ち切った概算の値には「+」を付ける (実際はこれ以上ある)
+  const wchar_t* more = stats.timed_out ? L"+" : L"";
+  lines.push_back({ std::format(L"サイズ: {}{} (ディスク上 {}{})", FormatSize(stats.total_bytes), more, FormatSize(stats.allocated_bytes), more), LineStyle::kBody });
   if (!stats.child_folder_names.empty())
   {
     lines.push_back({ FormatChildFolders(stats), LineStyle::kSub });
   }
-  lines.push_back({ std::format(L"ファイル {}  /  フォルダー {}", FormatThousands(stats.file_count), FormatThousands(stats.folder_count)), LineStyle::kSub });
+  lines.push_back({ std::format(L"ファイル {}{}  /  フォルダー {}{}", FormatThousands(stats.file_count), more, FormatThousands(stats.folder_count), more), LineStyle::kSub });
   if (content.scanning)
   {
     lines.push_back({ L"走査中…", LineStyle::kSub });
+    return lines;
   }
-  else if (stats.is_partial)
+  if (stats.timed_out)
+  {
+    lines.push_back({ L"走査がタイムアウトしました (一部の項目のみ集計)", LineStyle::kWarning });
+  }
+  if (stats.is_partial)
   {
     lines.push_back({ L"一部の項目にアクセスできませんでした", LineStyle::kWarning });
   }

@@ -19,14 +19,50 @@ cmake -G Ninja -B build-release -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release
 ```
 
-`build-release\HoverSize.exe` を起動すると、タスクトレイに常駐します。終了はトレイアイコンの右クリックメニューから行います。
+`build-release\HoverSize.exe` を起動すると、タスクトレイに常駐します。
+
+## 使い方
+
+トレイアイコンの右クリックメニューから次の操作ができます。
+
+* **HoverSize について**: バージョンと設定ファイルの場所を表示します
+* **設定ファイルを開く**: `config.json` を開きます。保存するとすぐに反映されます (`renderer` だけは次の起動から)
+* **Windows 起動時に実行**: 自動実行の登録 / 解除 (HKCU の Run キー。管理者権限は不要)
+* **一時停止 / 再開**
+* **終了**
+
+### 設定ファイル (`config.json`)
+
+実行ファイルと同じフォルダーに `config.json` を置くとそれを使います (ポータブル運用)。無ければ `%APPDATA%\HoverSize\config.json` を使い、初回起動時に既定値で作ります。
+
+```json
+{
+  "debounce_ms": 200,
+  "scan_timeout_ms": 200,
+  "enable_network_drives": true,
+  "cache_ttl_watched_sec": 600,
+  "cache_ttl_unwatched_sec": 60,
+  "renderer": "dcomp"
+}
+```
+
+| キー | 内容 |
+| :--- | :--- |
+| `debounce_ms` | カーソルがこの時間止まったら表示する (0〜5000) |
+| `scan_timeout_ms` | フォルダーの走査をこの時間で打ち切り、概算 (`+` 付き) を表示する。0 なら無制限 (0〜600000) |
+| `enable_network_drives` | `false` ならネットワークドライブ上のフォルダーを走査しない |
+| `cache_ttl_watched_sec` | 変更を追跡しているドライブ (NTFS など) の結果を覚えておく秒数 |
+| `cache_ttl_unwatched_sec` | 変更を追跡できないドライブ (FAT・ネットワークなど) の結果を覚えておく秒数 |
+| `renderer` | `"dcomp"` (DirectComposition、使えなければ GDI) / `"gdi"` |
+
+範囲外の値や型の違う値は既定値になります。`//` コメントも書けます。
 
 ### 起動引数
 
 | 引数 | 内容 |
 | :--- | :--- |
-| `--renderer=dcomp` | DirectComposition + Direct2D で描画する (既定。初期化に失敗したら GDI) |
-| `--renderer=gdi` | GDI で描画する |
+| `--renderer=dcomp` | DirectComposition + Direct2D で描画する (`config.json` より優先) |
+| `--renderer=gdi` | GDI で描画する (`config.json` より優先) |
 
 ## テストとベンチマーク
 

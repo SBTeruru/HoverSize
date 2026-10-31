@@ -147,6 +147,7 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
     // 拡張子を非表示にしていても、実際のファイル名 (拡張子付き) を表示する
     target.display_name = path->substr(path->find_last_of(L'\\') + 1);
   }
+  target.on_network = IsNetworkPath(*path);
   target.path = std::move(*path);
   target.item_rect = item->rect;
   target.explorer_window = root;

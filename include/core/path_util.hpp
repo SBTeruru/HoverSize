@@ -39,4 +39,20 @@ inline bool SamePath(std::wstring_view a, std::wstring_view b)
   return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
 }
 
+// ネットワーク上のパスか (UNC パス、またはネットワークドライブに割り当てたドライブ文字)。
+// GetDriveTypeW はマウントマネージャーに問い合わせるだけで、ネットワーク I/O は起きない
+inline bool IsNetworkPath(std::wstring_view path)
+{
+  if (path.starts_with(L"\\\\") && !path.starts_with(L"\\\\?\\"))
+  {
+    return true;
+  }
+  if (path.size() >= 2 && path[1] == L':')
+  {
+    const std::wstring root{ path[0], L':', L'\\' };
+    return GetDriveTypeW(root.c_str()) == DRIVE_REMOTE;
+  }
+  return false;
+}
+
 } // namespace hoversize::core

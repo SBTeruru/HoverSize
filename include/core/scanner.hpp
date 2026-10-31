@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -23,6 +24,7 @@ struct ScanResult
   std::vector<std::wstring> child_folder_names; // 直下の子フォルダー名 (見つかった順に最大 kMaxChildFolderNames 個)
   bool has_more_child_folders = false; // 直下の子フォルダーが kMaxChildFolderNames 個より多い
   bool is_partial = false; // アクセスできない項目があり、実際より少ない可能性がある
+  bool timed_out = false; // 走査が制限時間を超えたので打ち切った (件数・サイズは途中までの概算)
 };
 
 struct ScanOptions
@@ -33,6 +35,8 @@ struct ScanOptions
   // 1 つの走査で同時に使うスレッド数の上限。0 ならボリュームの種類から決める
   // (HDD: 1、ネットワーク: 4、SSD 等: プールのスレッド数)
   uint32_t max_workers = 0;
+  // 走査の制限時間。超えたら走査を打ち切り、それまでの集計を概算として返す (ScanResult::timed_out)。0 なら無制限
+  std::chrono::milliseconds timeout{ 0 };
 };
 
 namespace detail
@@ -81,6 +85,7 @@ public:
   // 走査はディレクトリごと (および列挙バッファーごと) に停止要求を確認する
   void RequestStop() noexcept;
   [[nodiscard]] bool IsFinished() const noexcept;
+  // 停止要求やプールの破棄で中断した (制限時間による打ち切りは中断ではなく、概算の結果として終了する)
   [[nodiscard]] bool IsCancelled() const noexcept;
   // 走査の終了 (完了・中断) まで待つ。テスト・ベンチマーク用 (UI スレッドからは呼ばない)
   void Wait() const noexcept;
