@@ -4,3 +4,4 @@
 # シェルスクリプトは WSL / Linux の bash で実行するため、作業ツリーでも改行を LF にする（CRLF だと bash が実行できない）
 *.sh text eol=lf
 *.ico binary
+*.png binary

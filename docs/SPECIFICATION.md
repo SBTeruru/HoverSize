@@ -451,7 +451,9 @@ HoverSize/
 ├── .github/
 │   └── workflows/ci.yml          # Windows (MSVC) で Debug (リーク検出) / Debug + ASan / Release をビルドしてテスト (警告はエラー)
 ├── docs/
-│   └── SPECIFICATION.md
+│   ├── DEVELOPMENT.md            # ビルド・テスト・ベンチマーク・ASan・プロファイリング・CI
+│   ├── SPECIFICATION.md
+│   └── images/icon.png           # README 用のアイコン (res/HoverSize.ico の 128px)
 ├── include/
 │   ├── app.hpp                   # 常駐アプリ本体 (フック・トレイ・状態管理)
 │   ├── core/
