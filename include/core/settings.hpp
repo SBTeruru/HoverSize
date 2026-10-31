@@ -22,7 +22,7 @@ enum class RendererSetting : uint8_t
 struct Settings
 {
   uint32_t debounce_ms = 200; // ホバーの静止判定時間
-  uint32_t scan_timeout_ms = 200; // フォルダー走査の制限時間 (0 なら無制限)
+  uint32_t scan_timeout_ms = 500; // フォルダー走査の制限時間 (0 なら無制限)
   bool enable_network_drives = true; // ネットワークドライブ上のフォルダーを走査するか
   uint32_t cache_ttl_watched_sec = 600; // USN ジャーナルで変更を追跡しているボリュームのキャッシュの TTL
   uint32_t cache_ttl_unwatched_sec = 60; // 追跡していないボリュームのキャッシュの TTL

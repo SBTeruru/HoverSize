@@ -38,7 +38,7 @@ cmake --build build-release
 ```json
 {
   "debounce_ms": 200,
-  "scan_timeout_ms": 200,
+  "scan_timeout_ms": 500,
   "enable_network_drives": true,
   "cache_ttl_watched_sec": 600,
   "cache_ttl_unwatched_sec": 60,
