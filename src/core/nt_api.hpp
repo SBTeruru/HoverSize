@@ -37,4 +37,8 @@ struct Api
 // 初回呼び出し時に ntdll.dll から解決する (ntdll はすべてのプロセスに読み込まれているので解放不要)
 const Api& GetApi() noexcept;
 
+// テスト用: GetApi() が返す Api を差し替える (返らない I/O の再現など)。nullptr で元に戻す。
+// 走査していない間に呼ぶこと
+void SetApiForTesting(const Api* api) noexcept;
+
 } // namespace hoversize::core::nt

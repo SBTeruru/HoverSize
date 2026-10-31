@@ -24,6 +24,9 @@ add_executable(hoversize_tests
   test_usn_monitor.cpp
 )
 
+# 走査のテストは、返らない I/O を再現するために hoversize_core 内部の nt_api.hpp (SetApiForTesting) を使う
+target_include_directories(hoversize_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+
 target_link_libraries(hoversize_tests PRIVATE
   hoversize_core
   # main は test_main.cpp (Debug ビルドでメモリリークを検出する)

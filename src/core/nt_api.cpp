@@ -1,10 +1,14 @@
 #include "nt_api.hpp"
 
+#include <atomic>
+
 namespace hoversize::core::nt
 {
 
 namespace
 {
+
+std::atomic<const Api*> g_test_api{ nullptr };
 
 template <typename Fn>
 Fn Resolve(HMODULE module, const char* name) noexcept
@@ -16,6 +20,10 @@ Fn Resolve(HMODULE module, const char* name) noexcept
 
 const Api& GetApi() noexcept
 {
+  if (const Api* test_api = g_test_api.load(std::memory_order_acquire))
+  {
+    return *test_api;
+  }
   static const Api api = []
   {
     Api resolved;
@@ -27,6 +35,11 @@ const Api& GetApi() noexcept
     return resolved;
   }();
   return api;
+}
+
+void SetApiForTesting(const Api* api) noexcept
+{
+  g_test_api.store(api, std::memory_order_release);
 }
 
 } // namespace hoversize::core::nt

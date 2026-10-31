@@ -1,6 +1,7 @@
 #include "core/scanner.hpp"
 
 #include "file_tree.hpp"
+#include "nt_api.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <format>
 #include <optional>
+#include <thread>
 
 using namespace hoversize::core;
 using hoversize::testing::CreateJunction;
@@ -243,6 +245,120 @@ TEST_CASE("ScanJob without a timeout never times out", "[scanner][timeout]")
   CreateSizedFile(temp.path() / L"a.bin", 1);
   const ScanResult result = ScanAndWait(temp.path());
   CHECK_FALSE(result.timed_out);
+}
+
+// 応答しないネットワークドライブの代わりに、子ディレクトリを開く NtOpenFile を、
+// 何も書き込まれないパイプの読み取り (CancelSynchronousIo で取り消すまで返らない同期 I/O) に差し替える
+class HangingOpenFile
+{
+public:
+  HangingOpenFile()
+  {
+    CreatePipe(&read_, &write_, nullptr, 0);
+    entered_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    instance_ = this;
+    api_.open_file = &OpenFile;
+    api_.query_directory_file_ex = nt::GetApi().query_directory_file_ex;
+    nt::SetApiForTesting(&api_);
+  }
+
+  ~HangingOpenFile()
+  {
+    nt::SetApiForTesting(nullptr);
+    instance_ = nullptr;
+    CloseHandle(entered_);
+    CloseHandle(write_);
+    CloseHandle(read_);
+  }
+
+  HangingOpenFile(const HangingOpenFile&) = delete;
+  HangingOpenFile& operator=(const HangingOpenFile&) = delete;
+
+  // 走査スレッドが返らない I/O に入るまで待つ
+  [[nodiscard]] bool WaitEntered() const
+  {
+    return WaitForSingleObject(entered_, 5000) == WAIT_OBJECT_0;
+  }
+
+private:
+  static NTSTATUS NTAPI OpenFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, ULONG, ULONG)
+  {
+    SetEvent(instance_->entered_);
+    char byte = 0;
+    DWORD read = 0;
+    ReadFile(instance_->read_, &byte, 1, &read, nullptr); // 取り消されるまで返らない
+    return kStatusCancelled;
+  }
+
+  static constexpr NTSTATUS kStatusCancelled = static_cast<NTSTATUS>(0xC0000120L);
+  static inline HangingOpenFile* instance_ = nullptr;
+
+  HANDLE read_ = nullptr;
+  HANDLE write_ = nullptr;
+  HANDLE entered_ = nullptr;
+  nt::Api api_;
+};
+
+// 返らない I/O を取り消さなければ終わらないので、取り消しが効いていれば十分に短い時間で終わる
+constexpr auto kCancelDeadline = std::chrono::seconds(5);
+
+TEST_CASE("The timeout cancels an I/O call that does not return", "[scanner][timeout]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"sub");
+  CreateSizedFile(temp.path() / L"a.bin", 10);
+  HangingOpenFile hang;
+  ScanOptions options;
+  options.timeout = std::chrono::milliseconds(200);
+
+  ScanPool pool(kTestPoolThreads);
+  const auto start = std::chrono::steady_clock::now();
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  CHECK(std::chrono::steady_clock::now() - start < kCancelDeadline);
+  CHECK(hang.WaitEntered());
+  CHECK_FALSE(job.IsCancelled());
+  const ScanResult result = job.Snapshot();
+  CHECK(result.timed_out);
+  CHECK(result.file_count == 1); // ルートの列挙までは集計されている
+  // 取り消した I/O の失敗は「アクセスできなかった項目」として扱わない
+  CHECK_FALSE(result.is_partial);
+}
+
+TEST_CASE("A stop request cancels an I/O call that does not return", "[scanner][timeout]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"sub");
+  HangingOpenFile hang;
+
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0);
+  REQUIRE(hang.WaitEntered());
+  const auto start = std::chrono::steady_clock::now();
+  job.RequestStop();
+  job.Wait();
+  CHECK(std::chrono::steady_clock::now() - start < kCancelDeadline);
+  CHECK(job.IsCancelled());
+  CHECK_FALSE(job.Snapshot().is_partial);
+}
+
+TEST_CASE("Destroying the pool cancels an I/O call that does not return", "[scanner][timeout]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"sub");
+  HangingOpenFile hang;
+
+  std::optional<ScanJob> job;
+  std::chrono::steady_clock::time_point start;
+  {
+    ScanPool pool(kTestPoolThreads);
+    job.emplace(pool, temp.path().wstring(), 1, nullptr, 0);
+    REQUIRE(hang.WaitEntered());
+    start = std::chrono::steady_clock::now();
+  }
+  CHECK(std::chrono::steady_clock::now() - start < kCancelDeadline);
+  CHECK(job->IsFinished());
+  CHECK(job->IsCancelled());
 }
 
 TEST_CASE("A stop request is a cancellation, not a timeout", "[scanner][timeout]")

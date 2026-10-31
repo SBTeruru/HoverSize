@@ -12,10 +12,12 @@
 #include <chrono>
 #include <cstddef>
 #include <memory_resource>
+#include <mutex>
 #include <stop_token>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace hoversize::core
 {
@@ -26,6 +28,11 @@ namespace detail
 // 1 回の走査で共有する状態。ScanJob と、キュー内・処理中のタスクが shared_ptr で持つ
 struct ScanState
 {
+  ScanState() = default;
+  ~ScanState();
+  ScanState(const ScanState&) = delete;
+  ScanState& operator=(const ScanState&) = delete;
+
   std::wstring root;
   HWND notify_hwnd = nullptr;
   UINT notify_message = 0;
@@ -57,6 +64,13 @@ struct ScanState
   std::vector<std::wstring> child_folder_names;
   bool has_more_child_folders = false;
   std::atomic<bool> child_folders_ready{ false };
+
+  // この走査のタスクを処理中のスレッド。停止後に、応答しないネットワークドライブ等で止まっている
+  // 同期 I/O (NtOpenFile・NtQueryDirectoryFileEx 等) を CancelSynchronousIo で取り消すために使う
+  std::mutex busy_mutex;
+  std::vector<HANDLE> busy_threads;
+  // 制限時間になったら停止を要求し、停止後は処理中のスレッドの同期 I/O を一定間隔で取り消す (スレッドプールのタイマー)
+  PTP_TIMER stop_timer = nullptr;
 };
 
 } // namespace detail
@@ -74,6 +88,8 @@ constexpr uint32_t kMaxPoolThreads = 8;
 constexpr uint32_t kNetworkWorkers = 4;
 // タスクごとの一時メモリ (pmr) の初期領域。超えた分だけヒープから確保する
 constexpr size_t kArenaInitialSize = size_t{ 16 } * 1024;
+// 停止後に同期 I/O の取り消しを繰り返す間隔 (I/O に入る直前に取り消すと空振りするので、走査が終わるまで繰り返す)
+constexpr DWORD kCancelRetryMs = 100;
 
 bool IsDotEntry(std::wstring_view name) noexcept
 {
@@ -265,6 +281,55 @@ bool ShouldStop(ScanState& state, const std::stop_token& pool_stop)
   return false;
 }
 
+// 読めない項目があったことを記録する。停止後に取り消された I/O の失敗は、アクセスできなかった項目として扱わない
+void MarkPartial(ScanState& state) noexcept
+{
+  if (!state.stop.stop_requested())
+  {
+    state.partial.store(true, std::memory_order_relaxed);
+  }
+}
+
+// 処理中のスレッドが止まっている同期 I/O を取り消す (処理中の登録・解除と同じロックの中で行うので、
+// 別の走査のタスクへ移ったスレッドの I/O は取り消さない)
+void CancelBlockingIo(ScanState& state) noexcept
+{
+  const std::scoped_lock lock(state.busy_mutex);
+  for (HANDLE thread : state.busy_threads)
+  {
+    CancelSynchronousIo(thread);
+  }
+}
+
+// due 後に初めて発火し、以降は kCancelRetryMs 間隔で発火させる
+void ArmStopTimer(PTP_TIMER timer, std::chrono::milliseconds due) noexcept
+{
+  // 負の値は相対時間 (100 ns 単位)。最短でも 1 (100 ns) にする
+  const int64_t relative = -std::max<int64_t>(due.count() * 10'000, 1);
+  ULARGE_INTEGER value{};
+  value.QuadPart = static_cast<uint64_t>(relative);
+  FILETIME due_time{ value.LowPart, value.HighPart };
+  SetThreadpoolTimer(timer, &due_time, kCancelRetryMs, 0);
+}
+
+// 制限時間・停止要求のタイマー。走査中の 1 回の I/O が返らなくても、制限時間・停止要求で打ち切れるようにする
+void CALLBACK OnStopTimer(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER timer)
+{
+  auto& state = *static_cast<ScanState*>(context);
+  if (state.finished.load(std::memory_order_acquire))
+  {
+    SetThreadpoolTimer(timer, nullptr, 0, 0);
+    return;
+  }
+  if (!state.stop.stop_requested())
+  {
+    // 制限時間になった。ShouldStop と同じく、timed_out を立ててから停止を要求する
+    state.timed_out.store(true, std::memory_order_release);
+    state.stop.request_stop();
+  }
+  CancelBlockingIo(state);
+}
+
 void PublishChildFolders(ScanState& state, std::vector<std::wstring> names, bool has_more)
 {
   state.child_folder_names = std::move(names);
@@ -337,6 +402,14 @@ ScanPool::Impl::~Impl()
   {
     queue.enqueue(Task{});
   }
+  // 応答しないネットワークドライブ等の同期 I/O で止まっているスレッドは、I/O を取り消して終了させる
+  for (std::jthread& worker : workers)
+  {
+    while (WaitForSingleObject(worker.native_handle(), kCancelRetryMs) == WAIT_TIMEOUT)
+    {
+      CancelSynchronousIo(worker.native_handle());
+    }
+  }
   workers.clear(); // join
 
   // 終了の合図より後に積まれたタスクを片付ける
@@ -381,6 +454,12 @@ void ScanPool::Impl::FinishTask(const std::shared_ptr<ScanState>& state)
 
 void ScanPool::Impl::WorkerLoop(const std::stop_token& stop)
 {
+  // CPU・I/O・メモリの優先度を下げる (長い制限時間で大きなフォルダーを走査し続けても、他のアプリの操作を妨げないため)
+  SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+  // CancelSynchronousIo には実ハンドルが要る (GetCurrentThread は疑似ハンドル)
+  HANDLE self = nullptr;
+  DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, THREAD_TERMINATE, FALSE, 0);
+
   const auto buffer = std::make_unique<std::byte[]>(kDirectoryBufferSize); // new[] は 16 バイト境界 (要件は 8 バイト)
   std::array<std::byte, kArenaInitialSize> arena_initial{};
   while (true)
@@ -394,12 +473,27 @@ void ScanPool::Impl::WorkerLoop(const std::stop_token& stop)
       break;
     }
 
+    ScanState& state = *task.state;
+    if (self)
+    {
+      const std::scoped_lock lock(state.busy_mutex);
+      state.busy_threads.push_back(self);
+    }
     {
       std::pmr::monotonic_buffer_resource arena(arena_initial.data(), arena_initial.size());
       std::pmr::unsynchronized_pool_resource memory(&arena);
       ProcessTask(task, buffer.get(), &memory, stop);
     } // タスクで使った一時メモリをまとめて解放する
+    if (self)
+    {
+      const std::scoped_lock lock(state.busy_mutex);
+      std::erase(state.busy_threads, self);
+    }
     FinishTask(task.state);
+  }
+  if (self)
+  {
+    CloseHandle(self);
   }
 }
 
@@ -424,7 +518,15 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
     first = OpenRootDirectory(state.root);
     if (!first)
     {
-      state.partial.store(true, std::memory_order_relaxed);
+      // 停止後に取り消された (応答しないネットワークドライブ等) なら中断、そうでなければ読めなかった項目として扱う
+      if (ShouldStop(state, pool_stop))
+      {
+        state.cancelled.store(true, std::memory_order_release);
+      }
+      else
+      {
+        state.partial.store(true, std::memory_order_relaxed);
+      }
       PublishChildFolders(state, {}, false);
       return;
     }
@@ -452,7 +554,7 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
     HANDLE child = OpenChildDirectory(top.handle, std::wstring_view(top.names.data() + offset, length));
     if (!child)
     {
-      state.partial.store(true, std::memory_order_relaxed);
+      MarkPartial(state);
       continue;
     }
     if (ShouldDonate(state))
@@ -524,7 +626,7 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
     }
     if (status == ReadStatus::kError)
     {
-      state.partial.store(true, std::memory_order_relaxed);
+      MarkPartial(state);
       break;
     }
     if (full_info)
@@ -551,6 +653,17 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
     PublishChildFolders(state, std::move(child_names), has_more_children);
   }
   MaybeNotifyProgress(state);
+}
+
+detail::ScanState::~ScanState()
+{
+  if (stop_timer)
+  {
+    // 実行中のコールバックを待ってから閉じる (コールバックはこの状態を生ポインターで参照する)
+    SetThreadpoolTimer(stop_timer, nullptr, 0, 0);
+    WaitForThreadpoolTimerCallbacks(stop_timer, TRUE);
+    CloseThreadpoolTimer(stop_timer);
+  }
 }
 
 ScanPool::ScanPool(uint32_t thread_count)
@@ -580,6 +693,12 @@ ScanJob::ScanJob(ScanPool& pool, std::wstring root, uint32_t job_id, HWND notify
     state_->deadline = std::chrono::steady_clock::now() + options.timeout;
   }
   state_->last_notify_tick.store(GetTickCount64(), std::memory_order_relaxed);
+  // 作れなければ、停止要求・制限時間は I/O の合間でだけ確認する
+  state_->stop_timer = CreateThreadpoolTimer(OnStopTimer, state_.get(), nullptr);
+  if (state_->stop_timer && options.timeout.count() > 0)
+  {
+    ArmStopTimer(state_->stop_timer, options.timeout);
+  }
   pool.impl_->Submit(Task{ state_, nullptr });
 }
 
@@ -591,6 +710,11 @@ ScanJob::~ScanJob()
 void ScanJob::RequestStop() noexcept
 {
   state_->stop.request_stop();
+  // 走査スレッドが I/O で止まっていても終わるよう、すぐに取り消しを始める
+  if (state_->stop_timer && !IsFinished())
+  {
+    ArmStopTimer(state_->stop_timer, std::chrono::milliseconds(0));
+  }
 }
 
 bool ScanJob::IsFinished() const noexcept
