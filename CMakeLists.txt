@@ -18,12 +18,15 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Release でも PDB を出す (Intel VTune Profiler の Hotspots 解析で、関数・行単位に結果を対応付けるため)。
 # コンパイルは /Zi (CMP0141 の仕組みで指定し、PDB の出力先・/FS は CMake に任せる)、リンクは /DEBUG:FULL。
-# /DEBUG を付けると既定で /OPT:REF と /OPT:ICF が無効になるので、Release の最適化を保つために明示する
+# /DEBUG を付けると既定で /OPT:REF と /OPT:ICF が無効になるので、Release の最適化を保つために明示する。
+# /PDBALTPATH:%_PDB% で、exe に記録する PDB のパスをファイル名だけにする (配布する exe にビルド環境の絶対パスを残さない。
+# デバッガーやプロファイラーは exe と同じフォルダー・シンボルパスから PDB を探す)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,Release,RelWithDebInfo>:ProgramDatabase>")
 add_link_options(
   $<$<CONFIG:Release>:/DEBUG:FULL>
   $<$<CONFIG:Release>:/OPT:REF>
   $<$<CONFIG:Release>:/OPT:ICF>
+  $<$<CONFIG:Release>:/PDBALTPATH:%_PDB%>
 )
 
 if(HOVERSIZE_ENABLE_ASAN)

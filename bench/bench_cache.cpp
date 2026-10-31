@@ -48,7 +48,12 @@ void BM_CacheFindHit(benchmark::State& state)
   uint64_t i = 0;
   for (auto _ : state)
   {
-    benchmark::DoNotOptimize(cache.Find(MakeKey(i++ % kCapacity)));
+    const ScanResult* found = cache.Find(MakeKey(i++ % kCapacity));
+    // ポインターを返すだけで終わらないよう、表示で使う値に触れる (DoNotOptimize には非 const の左辺値を渡す)
+    uint64_t total_bytes = found->total_bytes;
+    size_t child_count = found->child_folder_names.size();
+    benchmark::DoNotOptimize(total_bytes);
+    benchmark::DoNotOptimize(child_count);
   }
 }
 

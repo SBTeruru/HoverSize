@@ -299,8 +299,9 @@ void App::OnPathResolved()
   }
   if (target_->cache_key)
   {
-    if (auto cached = cache_.Find(*target_->cache_key))
+    if (const core::ScanResult* cached = cache_.Find(*target_->cache_key))
     {
+      // 表示中にキャッシュが無効化・追い出しされても表示を保つため、ここでは 1 回だけコピーする
       stats_ = *cached;
       ShowOverlay();
       return;

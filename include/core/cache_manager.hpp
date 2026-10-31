@@ -46,8 +46,10 @@ public:
   // default_ttl は TTL を指定しない Store() で使う
   CacheManager(size_t capacity, std::chrono::milliseconds default_ttl);
 
-  // 期限切れのエントリは削除して nullopt を返す
-  std::optional<ScanResult> Find(const CacheKey& key);
+  // キャッシュ内の結果を指すポインターを返す (コピーしない)。無い・期限切れ (エントリを削除する) なら nullptr。
+  // ポインターは、次にキャッシュを変更する操作 (Find・Store・Invalidate・InvalidateVolume・PurgeExpired) までしか有効でない。
+  // それより長く使う場合は呼び出し側でコピーする
+  [[nodiscard]] const ScanResult* Find(const CacheKey& key);
   void Store(const CacheKey& key, const ScanResult& stats);
   void Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl);
 

@@ -114,7 +114,7 @@ vtune -report hotspots -r vtune-result -group-by function,source-file
 vtune -report hotspots -r vtune-result -source-object "function=hoversize::core::CacheManager::Find"
 ```
 
-`/DEBUG` で既定から外れる `/OPT:REF` と `/OPT:ICF` は明示しているので、exe の最適化は PDB を出さない場合と同じです。exe にはビルドした環境の PDB のパスが記録されます。
+`/DEBUG` で既定から外れる `/OPT:REF` と `/OPT:ICF` は明示しているので、exe の最適化は PDB を出さない場合と同じです。また `/PDBALTPATH:%_PDB%` で、exe に記録する PDB のパスをファイル名 (`HoverSize.pdb`) だけにしています (配布する exe にビルド環境の絶対パスを残さないため)。VTune やデバッガーには、PDB を exe と同じフォルダーに置くか、シンボルパスで場所を指定してください。
 
 ## CI
 

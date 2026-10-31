@@ -45,6 +45,17 @@ const T& Unwrap(const std::optional<T>& value)
   return *value;
 }
 
+// ポインターの指す値を取り出す。nullptr なら例外でテストを失敗させる
+template <typename T>
+const T& Unwrap(const T* value)
+{
+  if (!value)
+  {
+    throw std::runtime_error("pointer is null");
+  }
+  return *value;
+}
+
 // ジャンクションを作る (管理者権限は不要)
 inline void CreateJunction(const std::filesystem::path& link, const std::filesystem::path& target)
 {

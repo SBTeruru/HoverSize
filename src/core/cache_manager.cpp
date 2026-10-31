@@ -50,12 +50,12 @@ CacheManager::CacheManager(size_t capacity, std::chrono::milliseconds default_tt
 {
 }
 
-std::optional<ScanResult> CacheManager::Find(const CacheKey& key)
+const ScanResult* CacheManager::Find(const CacheKey& key)
 {
   const auto found = index_.find(key);
   if (found == index_.end())
   {
-    return std::nullopt;
+    return nullptr;
   }
 
   const auto entry = found->second;
@@ -63,11 +63,12 @@ std::optional<ScanResult> CacheManager::Find(const CacheKey& key)
   {
     lru_.erase(entry);
     index_.erase(found);
-    return std::nullopt;
+    return nullptr;
   }
 
+  // splice はノードを付け替えるだけなので、要素のアドレスは変わらない
   lru_.splice(lru_.begin(), lru_, entry);
-  return entry->node.stats;
+  return &entry->node.stats;
 }
 
 void CacheManager::Store(const CacheKey& key, const ScanResult& stats)

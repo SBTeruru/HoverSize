@@ -274,6 +274,8 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
   * 時刻は `GetTickCount64()` (32bit tick は 49.7 日で一周するため使わない)。エントリには期限 (`expire_tick`) を持たせる
 * **登録条件**: 完了した走査結果のみ登録する。中断した走査、および走査中に中身が変わった (無効化の通知を受けた) 走査の結果は登録しない。アクセス拒否による「概算」の結果は登録する (再走査しても変わらないため)。
 * **無効化**: `Invalidate(key)` (1 エントリ)、`InvalidateVolume(serial)` (ボリューム上の全エントリ)、`PurgeExpired()` (期限切れの全エントリ)。
+* **検索 (`Find`)**: キャッシュ内の結果を指す `const ScanResult*` を返し、コピーしない (無ければ `nullptr`)。ポインターは次にキャッシュを変更する操作までしか有効でないので、表示に使うアプリ側でホバー 1 回につき 1 回だけコピーする (表示中に無効化・追い出しされても表示を保つため)。
+  * VTune の Hotspots で、以前の値渡しではヒット時のコストの半分以上が子フォルダー名 (`vector<wstring>`) のコピーと `malloc` だったため変更した (47.2 ns → 17.8 ns。変更後は `malloc` が Hotspots から消えた)。
 
 ```cpp
 struct CacheKey
@@ -383,7 +385,7 @@ HoverSize の表示中、同じ項目にエクスプローラー標準の情報�
 
 | 操作 | 時間 |
 | :--- | ---: |
-| 検索 (ヒット、512 エントリ) | 48 ns |
+| 検索 (ヒット、512 エントリ) | 17.8 ns (結果をコピーしていたときは 47.2 ns) |
 | 検索 (ミス) | 10 ns |
 | 追加 (LRU の追い出しあり) | 127 ns |
 | `QueryCacheKey` (FileID の取得) | 15.6 µs |
@@ -418,7 +420,7 @@ USN ジャーナルによる無効化 (Phase 3):
 | 警告をエラーにする | `HOVERSIZE_WARNINGS_AS_ERRORS=ON` (CI) | 自前のターゲットにだけ `/WX` を付ける (外部ライブラリの警告では失敗しない) |
 | メモリリーク検出 | Debug (ASan なし) | `tests/test_main.cpp`。テストの実行前にデバッグヒープのチェックポイントを取り、実行後に「チェックポイント以降に確保されてまだ生きているブロック」を `_CrtMemDumpAllObjectsSince` で数える。1 つでもあれば終了コード 1 |
 | AddressSanitizer | `HOVERSIZE_ENABLE_ASAN=ON` (Debug) | `/fsanitize=address`。範囲外アクセス・解放後の使用などで即座に終了コード 1 |
-| プロファイリング | Release | `/Zi` + リンク時 `/DEBUG:FULL` で PDB を出す。`/OPT:REF` `/OPT:ICF` を明示して最適化を保つ |
+| プロファイリング | Release | `/Zi` + リンク時 `/DEBUG:FULL` で PDB を出す。`/OPT:REF` `/OPT:ICF` を明示して最適化を保つ。`/PDBALTPATH:%_PDB%` で exe に記録する PDB のパスをファイル名だけにする (ビルド環境の絶対パスを残さない) |
 
 リーク検出の実装で分かったこと (実測):
 
