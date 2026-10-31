@@ -296,6 +296,7 @@ void App::ClearTarget()
   }
   ReapRetiredScans();
   overlay_.Hide();
+  tooltip_suppressor_.Stop();
   target_.reset();
   stats_ = {};
   scanning_ = false;
@@ -313,6 +314,7 @@ void App::ReapRetiredScans()
 void App::ShowOverlay()
 {
   overlay_.Show(BuildContent(), cursor_);
+  tooltip_suppressor_.Start(target_->explorer_process_id);
 }
 
 ui::OverlayContent App::BuildContent() const

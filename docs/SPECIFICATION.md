@@ -38,20 +38,26 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 ### 2.2 表示内容
 
 ```
-┌──────────────────────────────────┐
-│ フォルダー名 (太字)                 │
-│ 4.03 MB (4,235,567 バイト)          │
-│ ファイル 3  /  フォルダー 2          │
-│ 走査中… / 一部の項目にアクセスできませんでした │  ← 状態があるときのみ
-└──────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│ フォルダー名 (太字)                         │
+│ サイズ: 4.70 GB (ディスク上 4.77 GB)         │
+│ 子フォルダー: folder1, folder2, folder3...  │  ← 直下に子フォルダーがあるときのみ
+│ ファイル 1,234  /  フォルダー 56             │
+│ 走査中… / 一部の項目にアクセスできませんでした   │  ← 状態があるときのみ
+└──────────────────────────────────────────┘
 ```
 
-* **サイズ**: 論理サイズ (ファイルの実データサイズの合計)。ディスク上の割り当てサイズではない。
-* **単位**: エクスプローラーと同じ 1024 単位・有効数字 3 桁・端数切り捨て (`KB` / `MB` / `GB` / `TB` / `PB`)。1 KB 以上ではバイト数を桁区切りで併記する。
+* **サイズ**: 論理サイズ (`EndOfFile`、ファイルの実データサイズの合計)。
+* **ディスク上**: 割り当てサイズ (`AllocationSize`) の合計。エクスプローラーのプロパティの「ディスク上のサイズ」に相当する。
+  * MFT に収まる小さなファイル・OneDrive のオンライン専用ファイルは 0 になる (エクスプローラーと同じ)。
+  * NTFS 圧縮・スパースファイルでは、エクスプローラーのプロパティと一致しない場合がある (ディレクトリエントリの値を使うため)。
+* **子フォルダー**: 直下の子フォルダー名を、列挙で見つかった順に最大 3 個表示する。4 個以上あれば末尾に `...` を付ける。1 つの名前は 24 文字までに切り詰める (`…`)。直下の列挙が終わった時点 (走査の最初) で表示される。
+* **単位**: エクスプローラーと同じ 1024 単位・有効数字 3 桁・端数切り捨て (`バイト` / `KB` / `MB` / `GB` / `TB` / `PB`)。
 * **走査中**: 途中経過を 100ms 間隔で更新し「走査中…」を表示する。
 * **概算**: アクセス拒否などで読めない項目があった場合は「一部の項目にアクセスできませんでした」を表示する。
 * **配色**: Windows のアプリモード (ライト / ダーク) に追従する。
-* **表示位置**: カーソルの右上。Explorer 標準のツールチップ (カーソルの右下に出る) と重ならないようにする。上に余白がなければカーソルの下に出す。作業領域からはみ出さないよう調整する。
+* **表示位置**: 標準のツールチップと同じくカーソルの右下 (カーソル位置から x+16, y+16、96 DPI 基準で DPI に合わせて拡縮)。下に収まらなければカーソルの上に出す。作業領域からはみ出さないよう調整する。
+* **標準ツールチップとの関係**: HoverSize の表示中は、エクスプローラー標準のツールチップ (情報ヒント) を非表示にして二重表示を防ぐ (§4.6)。HoverSize が表示されない項目 (ファイルなど) では標準ツールチップがそのまま出る。
 * **DPI**: Per-Monitor V2。表示先モニターの DPI に合わせてフォント・余白を拡縮する。
 
 ### 2.3 集計ルール
@@ -138,15 +144,18 @@ UIA で「カーソル下の項目名」を、Shell COM で「表示中のフォ
 
 ### 4.2 走査エンジン (Scan Engine)
 
-* **Phase 1**: `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) による単一スレッドの深さ優先走査。
+* **現在の実装**: `GetFileInformationByHandleEx` によるバッファー一括列挙 (64KB)、単一スレッドの深さ優先走査。
+  * ディレクトリを `FILE_LIST_DIRECTORY` で開き、`FileIdExtdDirectoryInfo` (FileID 128bit 付き) で列挙する。対応しない FS (FAT 等) では `FileFullDirectoryInfo` に切り替える。どちらも `AllocationSize` (ディスク上のサイズ) を含む。
+  * バッファーサイズ 64KB はネットワークドライブ (SMB) で 1 回に返せる上限に合わせている。
+  * 子フォルダー名は、走査対象の直下を列挙している間だけ最大 3 個を記録する (以降の走査には影響しない)。
 * **Phase 2**:
-  * `NtQueryDirectoryFileEx` (`FileIdExtdDirectoryInformation`) を `ntdll.dll` から `GetProcAddress` で動的に取得して使う。取得できない環境・ネットワークドライブでは `FindFirstFileExW` にフォールバックする。
+  * `NtQueryDirectoryFileEx` (`FileIdExtdDirectoryInformation`) を `ntdll.dll` から `GetProcAddress` で動的に取得して使う。取得できない環境では `GetFileInformationByHandleEx` にフォールバックする。
   * サブディレクトリは親ディレクトリのハンドル + 相対名 (`OBJECT_ATTRIBUTES.RootDirectory`) で開き、フルパス文字列の組み立てを避ける。
   * `moodycamel::ConcurrentQueue` + スレッドプール (論理 CPU 数) で並列走査する。HDD (シークペナルティあり) ではスレッド数を 1〜2 に抑える。
   * 一時データは **スレッドごとの** `std::pmr::monotonic_buffer_resource` に確保し、走査終了・中断時に一括解放する (`monotonic_buffer_resource` はスレッドセーフではないため共有しない)。
 * **パス**: すべて `\\?\` 形式 (UNC は `\\?\UNC\`) で扱い、MAX_PATH を超えるパスも走査する。
-* **キャンセル**: `std::jthread` + `std::stop_token`。ディレクトリごと、および 256 エントリごとに停止要求を確認する。
-  * ただし `FindNextFileW` / `NtQueryDirectoryFileEx` の呼び出し中 (ネットワークドライブで数秒かかることがある) は中断できない。中断応答の KPI はローカルドライブでのみ保証する。
+* **キャンセル**: `std::jthread` + `std::stop_token`。ディレクトリごと、および列挙バッファーごとに停止要求を確認する。
+  * ただし `GetFileInformationByHandleEx` / `NtQueryDirectoryFileEx` の呼び出し中 (ネットワークドライブで数秒かかることがある) は中断できない。中断応答の KPI はローカルドライブでのみ保証する。
 * **経過通知**: 100ms 間隔で集計値を公開し、UI スレッドへ通知する。
 * **Phase 3**: 大規模ディレクトリ向けに、一定時間で打ち切って途中結果を「概算」として表示するタイムアウト機能を追加する (時間はユーザー設定可能にする予定)。
 
@@ -193,8 +202,21 @@ USN ジャーナルの用途は **キャッシュの無効化 (Invalidation) の
   * `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` の枠なしウィンドウ。マウス操作はすべて下のウィンドウへ透過する。
   * **イベント駆動 (オンデマンド描画)**: 内容が変わったとき (表示開始・走査の経過・完了) だけ描画する。常時のフレームループは持たない。
   * フォントはシステムの UI フォント (`SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS)`) を使い、DPI が変わったときだけ作り直す。
+  * 表示のたびに `SetWindowPos(HWND_TOPMOST)` で最前面へ出し直す (Explorer のツールチップなど、他の最前面ウィンドウより手前に出すため)。
 * **Phase 1**: GDI + `UpdateLayeredWindow` (32bit DIB、角丸、1px 枠)。
 * **Phase 2**: DirectComposition + Direct2D / DirectWrite に移行し、アンチエイリアスの角丸とドロップシャドウ (`CLSID_D2D1Shadow`) を付ける。非表示が続いたら描画リソースを解放する。
+
+### 4.6 標準ツールチップの抑制 (Tooltip Suppression)
+
+HoverSize の表示中、同じ項目にエクスプローラー標準の情報ヒントが重なって出る二重表示を防ぐ。
+
+* **対象**: HoverSize が表示している項目のエクスプローラーと同じプロセスの `tooltips_class32` ウィンドウ。
+* **方式**:
+  * 表示開始時に `EnumWindows` で表示中のものを探して隠す (HoverSize より先に出ていた場合)。
+  * 表示中だけ `SetWinEventHook(EVENT_OBJECT_SHOW)` を対象プロセスに限定して張り、新たに表示されたものを隠す。非表示になったらフックを外す (非表示中はイベントを一切受け取らない)。
+  * 隠し方は `TTM_POP` を `PostMessageW` で送る。Explorer が応答しなくても UI スレッドが止まらないよう、同期送信 (`SendMessage`) は使わない。
+* **実測で分かった注意点**: `ShowWindow(SW_HIDE)` でウィンドウを直接隠すと、ツールチップ自身の表示状態と食い違い、その後ファイルなどにカーソルを移しても標準ツールチップが出なくなった。`TTM_POP` のみを使う。
+* **制限**: 隠すのは表示された後なので、標準ツールチップが一瞬 (1 フレーム程度) 見える場合がある。Explorer にコードを注入しない限り、表示前に止めることはできない。
 
 ---
 
@@ -210,7 +232,7 @@ USN ジャーナルの用途は **キャッシュの無効化 (Invalidation) の
 | **常駐時 RAM 使用量** | **< 20 MB** | 25 MB | プライベートバイト (共有 DLL を含むワーキングセットではない) |
 
 * コールドキャッシュ (再起動直後) や HDD ではディスク I/O が律速となるため、走査時間の KPI の対象外とする。
-* Phase 1 時点の実測 (Debug ビルド、1 回ホバー後): プライベートバイト 4.3 MB / ワーキングセット 27 MB (UIA・Shell の共有 DLL を含む)。
+* 実測 (Debug ビルド、2 回ホバー後): プライベートバイト 4.5 MB / ワーキングセット 32 MB (UIA・Shell の共有 DLL を含む)。
 
 ---
 
@@ -236,7 +258,8 @@ HoverSize/
 │   │   ├── scanner.hpp           # 非同期走査ジョブ
 │   │   └── usn_monitor.hpp       # (Phase 3)
 │   └── ui/
-│       └── overlay_window.hpp    # レイヤードウィンドウのツールチップ
+│       ├── overlay_window.hpp    # レイヤードウィンドウのツールチップ
+│       └── tooltip_suppressor.hpp # エクスプローラー標準ツールチップの抑制
 ├── res/
 │   └── HoverSize.manifest        # asInvoker / Per-Monitor V2 / longPathAware
 ├── src/
@@ -248,7 +271,8 @@ HoverSize/
 │   │   ├── scanner.cpp
 │   │   └── usn_monitor.cpp       # (Phase 3)
 │   └── ui/
-│       └── overlay_window.cpp
+│       ├── overlay_window.cpp
+│       └── tooltip_suppressor.cpp
 ├── third_party/                  # (Phase 2) xxHash, moodycamel::ConcurrentQueue 等。clangd の診断対象外
 ├── bench/                        # (Phase 2) KPI 計測
 └── tests/                        # (Phase 2) 単体テスト
@@ -266,8 +290,12 @@ HoverSize/
 * [x] GDI + `UpdateLayeredWindow` による簡易ツールチップ (ライト / ダーク、Per-Monitor DPI)
 * [x] タスクトレイアイコンと終了メニュー、多重起動防止
 
-### Phase 2: Performance
-* [ ] `NtQueryDirectoryFileEx` Native API 走査 (動的ロード + `FindFirstFileExW` フォールバック)
+### Phase 2: UI 改善 & Performance
+* [x] エクスプローラー標準ツールチップの抑制と、HoverSize の最前面表示
+* [x] 直下の子フォルダー名 (最大 3 個) の表示
+* [x] ディスク上のサイズ (`AllocationSize`) の取得と「サイズ: X (ディスク上 Y)」表記
+* [x] 走査を `GetFileInformationByHandleEx` のバッファー一括列挙に変更
+* [ ] `NtQueryDirectoryFileEx` Native API 走査 (動的ロード + `GetFileInformationByHandleEx` フォールバック)
 * [ ] スレッドプール + `moodycamel::ConcurrentQueue` による並列走査 (HDD 判定でスレッド数を調整)
 * [ ] スレッドごとの `std::pmr` アリーナと、親ハンドル相対オープンによる文字列アロケーション削減
 * [ ] DirectComposition / Direct2D 描画への移行 (オンデマンド描画、非表示時のリソース解放)

@@ -22,9 +22,9 @@ constexpr int kPaddingX = 12;
 constexpr int kPaddingY = 8;
 constexpr int kLineGap = 2;
 constexpr int kCornerRadius = 8;
-constexpr int kCursorGap = 12;
-constexpr int kCursorHeight = 24;
+constexpr int kCursorOffset = 16; // カーソル位置から右下へのオフセット
 constexpr BYTE kOpacity = 245;
+constexpr size_t kMaxChildNameLength = 24;
 
 struct Palette
 {
@@ -90,6 +90,40 @@ std::wstring FormatSize(uint64_t bytes)
   return std::format(L"{:.0f} {}", std::floor(value), kUnits[unit]);
 }
 
+// 長い名前でツールチップが横に伸びすぎないよう、1 つの名前を kMaxChildNameLength 文字までに切り詰める
+std::wstring TruncateName(const std::wstring& name)
+{
+  if (name.size() <= kMaxChildNameLength)
+  {
+    return name;
+  }
+  size_t length = kMaxChildNameLength - 1;
+  if (IS_HIGH_SURROGATE(name[length - 1]))
+  {
+    --length; // サロゲートペアの途中で切らない
+  }
+  return name.substr(0, length) + L'…';
+}
+
+// 例: 「子フォルダー: folder1, folder2, folder3...」
+std::wstring FormatChildFolders(const core::ScanResult& stats)
+{
+  std::wstring text = L"子フォルダー: ";
+  for (size_t i = 0; i < stats.child_folder_names.size(); ++i)
+  {
+    if (i != 0)
+    {
+      text += L", ";
+    }
+    text += TruncateName(stats.child_folder_names[i]);
+  }
+  if (stats.has_more_child_folders)
+  {
+    text += L"...";
+  }
+  return text;
+}
+
 struct Line
 {
   std::wstring text;
@@ -128,11 +162,9 @@ void OverlayWindow::Show(const OverlayContent& content, POINT cursor)
   content_ = content;
   anchor_ = cursor;
   Render();
-  if (!visible_)
-  {
-    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-    visible_ = true;
-  }
+  // Explorer のツールチップなど、他の最前面ウィンドウよりも手前に出す
+  SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  visible_ = true;
 }
 
 void OverlayWindow::Update(const OverlayContent& content)
@@ -201,15 +233,13 @@ void OverlayWindow::Render()
   const Palette& palette = UsesLightTheme() ? kLightPalette : kDarkPalette;
 
   const core::ScanResult& stats = content_.stats;
-  std::wstring size_text = FormatSize(stats.total_bytes);
-  if (stats.total_bytes >= 1024)
-  {
-    size_text += std::format(L" ({} バイト)", FormatThousands(stats.total_bytes));
-  }
-
   std::vector<Line> lines;
   lines.push_back({ content_.title, title_font_, palette.text });
-  lines.push_back({ std::move(size_text), body_font_, palette.text });
+  lines.push_back({ std::format(L"サイズ: {} (ディスク上 {})", FormatSize(stats.total_bytes), FormatSize(stats.allocated_bytes)), body_font_, palette.text });
+  if (!stats.child_folder_names.empty())
+  {
+    lines.push_back({ FormatChildFolders(stats), body_font_, palette.sub_text });
+  }
   lines.push_back({ std::format(L"ファイル {}  /  フォルダー {}", FormatThousands(stats.file_count), FormatThousands(stats.folder_count)), body_font_, palette.sub_text });
   if (content_.scanning)
   {
@@ -279,16 +309,17 @@ void OverlayWindow::Render()
     pixels[i] = (pixels[i] & 0x00FFFFFF) ? (pixels[i] | 0xFF000000) : 0;
   }
 
-  // Explorer 標準のツールチップ (カーソルの右下) と重ならないよう、カーソルの右上に出す
+  // 標準のツールチップと同じくカーソルの右下に出す (標準のものは TooltipSuppressor で隠している)。
+  // 下に収まらなければカーソルの上に出す
   MONITORINFO monitor_info{};
   monitor_info.cbSize = sizeof(monitor_info);
   GetMonitorInfoW(monitor, &monitor_info);
   const RECT& work = monitor_info.rcWork;
-  int x = anchor_.x + scale(kCursorGap);
-  int top = anchor_.y - height - scale(kCursorGap);
-  if (top < work.top)
+  int x = anchor_.x + scale(kCursorOffset);
+  int top = anchor_.y + scale(kCursorOffset);
+  if (top + height > work.bottom)
   {
-    top = anchor_.y + scale(kCursorHeight);
+    top = anchor_.y - height - scale(kCursorOffset);
   }
   x = std::clamp(x, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - width));
   top = std::clamp(top, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));

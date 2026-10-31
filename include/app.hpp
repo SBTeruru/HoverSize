@@ -4,6 +4,7 @@
 #include "core/path_fetcher.hpp"
 #include "core/scanner.hpp"
 #include "ui/overlay_window.hpp"
+#include "ui/tooltip_suppressor.hpp"
 
 #include <windows.h>
 
@@ -61,6 +62,7 @@ private:
   UINT taskbar_created_message_ = 0;
 
   ui::OverlayWindow overlay_;
+  ui::TooltipSuppressor tooltip_suppressor_;
   core::CacheManager cache_{ 512, std::chrono::seconds(60) };
   std::unique_ptr<core::PathFetcher> fetcher_;
 

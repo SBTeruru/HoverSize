@@ -18,6 +18,7 @@ add_executable(HoverSize WIN32
   src/core/path_fetcher.cpp
   src/core/scanner.cpp
   src/ui/overlay_window.cpp
+  src/ui/tooltip_suppressor.cpp
   res/HoverSize.manifest
 )
 
