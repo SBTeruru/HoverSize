@@ -1,10 +1,12 @@
 #pragma once
 
+#include "core/file_info.hpp"
 #include "core/scanner.hpp"
 
 #include <windows.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace hoversize::ui
@@ -13,6 +15,7 @@ namespace hoversize::ui
 struct OverlayContent
 {
   std::wstring title;
+  std::optional<core::FileInfo> file; // ファイルなら設定する (以下のフォルダー用の値は使わない)
   core::ScanResult stats;
   bool scanning = false;
 };

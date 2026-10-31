@@ -50,6 +50,7 @@ FetchContent_MakeAvailable(concurrentqueue)
 # 走査・キャッシュ・パス取得 (アプリ本体・テスト・ベンチマークで共有する)
 add_library(hoversize_core STATIC
   src/core/cache_manager.cpp
+  src/core/file_info.cpp
   src/core/nt_api.cpp
   src/core/path_fetcher.cpp
   src/core/scanner.cpp

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <optional>
 
 namespace hoversize::ui
 {
@@ -94,6 +95,36 @@ std::wstring FormatChildFolders(const core::ScanResult& stats)
   return text;
 }
 
+// 例: 「2026/10/31 20:44」(ローカル時刻)
+std::optional<std::wstring> FormatLocalTime(const FILETIME& utc)
+{
+  SYSTEMTIME system{};
+  SYSTEMTIME local{};
+  if (!FileTimeToSystemTime(&utc, &system) || !SystemTimeToTzSpecificLocalTime(nullptr, &system, &local))
+  {
+    return std::nullopt;
+  }
+  return std::format(L"{:04}/{:02}/{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute);
+}
+
+// 例: 「テキスト ドキュメント (.txt)」。種類名が取れなければ拡張子だけ
+std::optional<std::wstring> FormatFileType(const core::FileInfo& file)
+{
+  if (!file.type_name.empty() && !file.extension.empty())
+  {
+    return std::format(L"{} ({})", file.type_name, file.extension);
+  }
+  if (!file.type_name.empty())
+  {
+    return file.type_name;
+  }
+  if (!file.extension.empty())
+  {
+    return file.extension;
+  }
+  return std::nullopt;
+}
+
 bool UsesLightTheme()
 {
   DWORD value = 1;
@@ -124,9 +155,25 @@ COLORREF LineColor(const Palette& palette, LineStyle style) noexcept
 
 std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
 {
-  const core::ScanResult& stats = content.stats;
   std::vector<OverlayLine> lines;
   lines.push_back({ content.title, LineStyle::kTitle });
+
+  if (content.file)
+  {
+    const core::FileInfo& file = *content.file;
+    lines.push_back({ std::format(L"サイズ: {} (ディスク上 {})", FormatSize(file.size), FormatSize(file.allocated_bytes)), LineStyle::kBody });
+    if (auto modified = FormatLocalTime(file.last_write_time))
+    {
+      lines.push_back({ L"更新日時: " + *modified, LineStyle::kSub });
+    }
+    if (auto type = FormatFileType(file))
+    {
+      lines.push_back({ L"種類: " + *type, LineStyle::kSub });
+    }
+    return lines;
+  }
+
+  const core::ScanResult& stats = content.stats;
   lines.push_back({ std::format(L"サイズ: {} (ディスク上 {})", FormatSize(stats.total_bytes), FormatSize(stats.allocated_bytes)), LineStyle::kBody });
   if (!stats.child_folder_names.empty())
   {

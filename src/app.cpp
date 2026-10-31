@@ -226,6 +226,12 @@ void App::OnPathResolved()
 
   ClearTarget();
   target_ = std::move(target);
+  if (target_->file)
+  {
+    // ファイルはメタデータを取得済みなので、走査せずにすぐ表示する
+    ShowOverlay();
+    return;
+  }
   if (target_->cache_key)
   {
     if (auto cached = cache_.Find(*target_->cache_key))
@@ -315,6 +321,7 @@ ui::OverlayContent App::BuildContent() const
 {
   ui::OverlayContent content;
   content.title = target_ ? target_->display_name : std::wstring();
+  content.file = target_ ? target_->file : std::nullopt;
   content.stats = stats_;
   content.scanning = scanning_;
   return content;

@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(GoogleBenchmark)
 
 add_executable(hoversize_bench
   bench_cache.cpp
+  bench_file_info.cpp
   bench_scanner.cpp
 )
 

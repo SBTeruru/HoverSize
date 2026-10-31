@@ -45,10 +45,9 @@ std::wstring TakeCoTaskString(PWSTR str)
   return text;
 }
 
-bool IsDirectory(const std::wstring& path)
+DWORD GetAttributes(const std::wstring& path)
 {
-  const DWORD attributes = GetFileAttributesW(ToExtendedLengthPath(path).c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+  return GetFileAttributesW(ToExtendedLengthPath(path).c_str());
 }
 
 struct UiaItem
@@ -132,9 +131,23 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
   }
 
   HoverTarget target;
-  target.cache_key = QueryCacheKey(*path);
+  if (GetAttributes(*path) & FILE_ATTRIBUTE_DIRECTORY)
+  {
+    target.cache_key = QueryCacheKey(*path);
+    target.display_name = std::move(item->name);
+  }
+  else
+  {
+    // ファイルはディレクトリ走査をせず、メタデータだけをここで取得する
+    target.file = QueryFileInfo(*path);
+    if (!target.file)
+    {
+      return std::nullopt;
+    }
+    // 拡張子を非表示にしていても、実際のファイル名 (拡張子付き) を表示する
+    target.display_name = path->substr(path->find_last_of(L'\\') + 1);
+  }
   target.path = std::move(*path);
-  target.display_name = std::move(item->name);
   target.item_rect = item->rect;
   target.explorer_window = root;
   return target;
@@ -322,10 +335,15 @@ std::optional<std::wstring> Resolver::CurrentFolderPath(HWND root, HWND tab)
 
 std::optional<std::wstring> Resolver::ResolveChild(const std::wstring& folder, const std::wstring& name)
 {
-  // 通常は表示名 = フォルダー名
-  if (std::wstring candidate = JoinPath(folder, name); IsDirectory(candidate))
+  // 通常は表示名 = フォルダー名 / ファイル名
+  if (std::wstring candidate = JoinPath(folder, name); GetAttributes(candidate) != INVALID_FILE_ATTRIBUTES)
   {
     return candidate;
+  }
+  // 拡張子を非表示にしている場合のファイル
+  if (auto file = FindFileByStem(folder, name))
+  {
+    return file;
   }
 
   // desktop.ini による多言語名 (例: 「ドキュメント」) などで表示名と実名が異なる場合は、
@@ -337,6 +355,9 @@ std::optional<std::wstring> Resolver::ResolveChild(const std::wstring& folder, c
     return std::nullopt;
   }
 
+  // 同じ表示名の項目が複数ある (拡張子を非表示にしていて「twin.md」と「twin.txt」が並ぶ等) ときは、
+  // どれにホバーしているか決められないので何も返さない
+  std::optional<std::wstring> found;
   ComPtr<IShellItem> item;
   while (items->Next(1, &item, nullptr) == S_OK)
   {
@@ -347,15 +368,19 @@ std::optional<std::wstring> Resolver::ResolveChild(const std::wstring& folder, c
       if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &fs_path)))
       {
         std::wstring path = TakeCoTaskString(fs_path);
-        if (IsDirectory(path))
+        if (GetAttributes(path) != INVALID_FILE_ATTRIBUTES)
         {
-          return path;
+          if (found)
+          {
+            return std::nullopt;
+          }
+          found = std::move(path);
         }
       }
     }
     item.Reset();
   }
-  return std::nullopt;
+  return found;
 }
 
 } // namespace

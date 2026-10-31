@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/cache_manager.hpp"
+#include "core/file_info.hpp"
 
 #include <windows.h>
 
@@ -15,20 +16,21 @@
 namespace hoversize::core
 {
 
-// カーソル下のエクスプローラー項目 (フォルダー) を解決した結果
+// カーソル下のエクスプローラー項目 (フォルダーまたはファイル) を解決した結果
 struct HoverTarget
 {
-  std::wstring path; // フォルダーの物理パス
-  std::wstring display_name; // エクスプローラー上の表示名
+  std::wstring path; // 物理パス
+  std::wstring display_name; // 表示するタイトル (フォルダーはエクスプローラー上の表示名、ファイルは拡張子付きのファイル名)
   RECT item_rect{}; // 項目の画面座標上の矩形 (物理ピクセル)
   HWND explorer_window = nullptr; // 項目を表示しているエクスプローラーのトップレベルウィンドウ
-  std::optional<CacheKey> cache_key; // 取得できないファイルシステムでは nullopt
+  std::optional<CacheKey> cache_key; // フォルダーのみ。取得できないファイルシステムでは nullopt
+  std::optional<FileInfo> file; // ファイルのときのメタデータ (フォルダーなら nullopt)
 };
 
 struct FetchResult
 {
   uint32_t request_id = 0;
-  std::optional<HoverTarget> target; // フォルダー以外・対象外のウィンドウなら nullopt
+  std::optional<HoverTarget> target; // ファイルシステム外の項目・対象外のウィンドウなら nullopt
 };
 
 // UIA (ElementFromPoint) でカーソル下の項目名を、Shell COM (IShellWindows) で
