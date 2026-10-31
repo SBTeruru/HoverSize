@@ -1,68 +1,88 @@
-# Prerequisites
-*.d
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Linker files
-*.ilk
-
-# Debugger Files
-*.pdb
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-*.so.*
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
-# Build directories
-build/
-Build/
-build-*/
-
-# CMake generated files
+# ====================================================================
+# Build & Output Artifacts (CMake, MSVC, GCC/Clang)
+# ====================================================================
+# ビルドディレクトリ
+[Bb]uild*/
+[Oo]ut*/
 CMakeFiles/
+Testing/
+
+# CMake 生成ファイル・キャッシュ
 CMakeCache.txt
 cmake_install.cmake
 Makefile
 install_manifest.txt
 compile_commands.json
+CMakeUserPresets.json
 
-# Temporary files
+# 実行ファイル & ライブラリ成果物
+*.exe
+*.out
+*.app
+*.dll
+*.so
+*.so.*
+*.dylib
+*.lib
+*.a
+*.lai
+*.la
+
+# 中間生成物・オブジェクトファイル・デバッグ情報
+*.obj
+*.o
+*.slo
+*.lo
+*.ilk
+*.exp
+*.pdb
+*.idb
+*.d
+*.dwo
+
+# プリコンパイル済みヘッダー
+*.gch
+*.pch
+
+# モジュールファイル
+*.mod
+*.smod
+
+# ====================================================================
+# Package Managers & Tool Caches
+# ====================================================================
+vcpkg_installed/
+.cache/
+
+# ====================================================================
+# Visual Studio / MSVC
+# ====================================================================
+.vs/
+*.sln.docstates
+*.suo
+*.user
+*.userosv
+*.vcproj
+*.vcxproj.user
+
+# ====================================================================
+# IDE & Editors (VS Code, Cursor, Clangd, Vim)
+# ====================================================================
+# clangd のインデックスキャッシュ
+.clangd/
+
+# VS Code / Cursor ワークスペース設定
+.vscode/*
+
+# 一時ファイル・ログ
 *.tmp
 *.log
 *.bak
 *.swp
 
-# vcpkg
-vcpkg_installed/
-
-# debug information files
-*.dwo
-
-# test output & cache
-Testing/
-.cache/
+# ====================================================================
+# OS Generated Files
+# ====================================================================
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store

@@ -1,0 +1,31 @@
+# HoverSize 用 clangd 設定
+# インクルードパス・定義・言語標準などのコンパイルフラグは、CMake が生成する
+# compile_commands.json (CMAKE_EXPORT_COMPILE_COMMANDS=ON) から取得する。
+# ここではビルド設定に依存しないものだけを書く。
+CompileFlags:
+  CompilationDatabase: build-clangd
+
+Diagnostics:
+  UnusedIncludes: Strict
+  ClangTidy:
+    Add:
+      - bugprone-*
+      - performance-*
+      - modernize-*
+    Remove:
+      # 戻り値の後置記法は強制しない
+      - modernize-use-trailing-return-type
+      # 以下は Win32 API の慣用 (LPARAM ⇔ ポインター変換、C 構造体、文字列リテラル配列) で誤検出が多い
+      - bugprone-easily-swappable-parameters
+      - performance-no-int-to-ptr
+      - modernize-use-designated-initializers
+      - modernize-avoid-c-arrays
+
+---
+# 同梱する外部ライブラリ (xxHash など) は診断の対象外にする
+If:
+  PathMatch: .*[/\\](third_party|external)[/\\].*
+Diagnostics:
+  Suppress: "*"
+  ClangTidy:
+    Remove: "*"
