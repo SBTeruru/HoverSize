@@ -4,11 +4,16 @@ FetchContent_Declare(
   GIT_TAG        v3.16.0
   SYSTEM
 )
+# Catch2 はメッセージ (CAPTURE 等) を関数内 static の変数に持ち、プロセスの終了まで解放しない。
+# このオプションで thread_local にすると、テストを実行したスレッドの終了時に解放されるので、
+# test_main.cpp のリーク検出 (スレッドの終了後に確認する) にリークとして数えられない
+set(CATCH_CONFIG_THREAD_SAFE_ASSERTIONS ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(Catch2)
 
 include(Catch)
 
 add_executable(hoversize_tests
+  test_main.cpp
   test_cache_manager.cpp
   test_file_info.cpp
   test_hover_surface.cpp
@@ -21,7 +26,8 @@ add_executable(hoversize_tests
 
 target_link_libraries(hoversize_tests PRIVATE
   hoversize_core
-  Catch2::Catch2WithMain
+  # main は test_main.cpp (Debug ビルドでメモリリークを検出する)
+  Catch2::Catch2
 )
 
 catch_discover_tests(hoversize_tests)

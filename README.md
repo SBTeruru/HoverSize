@@ -87,6 +87,41 @@ build-release\bench\hoversize_bench.exe --benchmark_filter=EnvDir
 
 自前のコードの警告をエラーにするには `-DHOVERSIZE_WARNINGS_AS_ERRORS=ON` を付けます (CI ではこの設定でビルドします)。
 
+### メモリリークの検出 (Debug)
+
+Debug ビルドの単体テストは、MSVC CRT のデバッグヒープでメモリリークを検出します。テストの実行中に確保して解放されなかったブロックが 1 つでもあれば、テストが成功していても終了コードが 1 になり、確保の通し番号・サイズを標準エラーに出します (通し番号は `_CrtSetBreakAlloc` に渡すとデバッガーで確保元を調べられます)。Release ビルドと ASan ビルドでは検出しません。
+
+### AddressSanitizer (ASan)
+
+`-DHOVERSIZE_ENABLE_ASAN=ON` で `/fsanitize=address` を付けてビルドします (外部ライブラリを含む全ターゲット)。範囲外アクセス・解放後の使用などを検出すると、その場でスタックトレースを出して終了コード 1 で終わります。
+
+```bat
+cmake -G Ninja -B build-asan -DCMAKE_BUILD_TYPE=Debug -DHOVERSIZE_BUILD_TESTS=ON -DHOVERSIZE_ENABLE_ASAN=ON
+cmake --build build-asan
+ctest --test-dir build-asan --output-on-failure
+```
+
+* 実行には ASan のランタイム (`clang_rt.asan_dynamic-x86_64.dll`) が必要です。「x64 Native Tools Command Prompt」から実行すれば PATH が通っています。
+* MSVC の ASan はリーク検出に対応しておらず、確保がデバッグヒープを通らなくなるので、上のリーク検出も働きません。リークは ASan を付けない Debug ビルドで確認してください。
+
+### プロファイリング (Intel VTune Profiler)
+
+Release ビルドでも最適化 (`/O2`) を保ったまま PDB (`/Zi`、リンク時 `/DEBUG:FULL`) を出すので、VTune の Hotspots 解析で関数・ソース行単位に結果を対応付けられます。
+
+```bat
+vtune -collect hotspots -result-dir vtune-result -- build-release\bench\hoversize_bench.exe --benchmark_filter=BM_CacheFindHit
+vtune -report hotspots -r vtune-result -group-by function,source-file
+vtune -report hotspots -r vtune-result -source-object "function=hoversize::core::CacheManager::Find"
+```
+
+`/DEBUG` で既定から外れる `/OPT:REF` と `/OPT:ICF` は明示しているので、exe の最適化は PDB を出さない場合と同じです。exe にはビルドした環境の PDB のパスが記録されます。
+
 ## CI
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) で、`main` への push とプルリクエストのたびに Windows (MSVC) で Debug / Release をビルドし、単体テストを実行します。Release ビルドの `HoverSize.exe` は成果物 (Artifacts) としてダウンロードできます。
+[.github/workflows/ci.yml](.github/workflows/ci.yml) で、`main` への push とプルリクエストのたびに Windows (MSVC) で次の 3 構成をビルドし、単体テストを実行します (自前のコードの警告はエラー)。
+
+| 構成 | 検出するもの |
+| :--- | :--- |
+| Debug (leak check) | メモリリーク (CRT デバッグヒープ) |
+| Debug + ASan | 範囲外アクセス・解放後の使用など (AddressSanitizer) |
+| Release | 最適化した構成での動作。`HoverSize.exe` と `HoverSize.pdb` を成果物 (Artifacts) としてダウンロードできます |

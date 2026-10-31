@@ -1,5 +1,10 @@
-# HoverSize の CI: Windows (MSVC) で Debug / Release をビルドし、単体テストを実行する。
-# 自前のコードの警告はエラーにする (HOVERSIZE_WARNINGS_AS_ERRORS)。
+# HoverSize の CI: Windows (MSVC) でビルドし、単体テストを実行する。自前のコードの警告はエラーにする (HOVERSIZE_WARNINGS_AS_ERRORS)。
+#
+# 構成ごとに検出できるものが違うので、3 つに分けて実行する:
+#   * Debug          : CRT デバッグヒープによるメモリリーク検出 (tests/test_main.cpp。1 ブロックでも残ればテストが失敗する)
+#   * Debug + ASan   : AddressSanitizer による範囲外アクセス・解放後使用などの検出
+#                      (ASan は確保をデバッグヒープから置き換えるので、この構成ではリーク検出が働かない。そのため Debug と分ける)
+#   * Release        : 最適化した構成での動作確認と、配布用の exe・PDB (VTune 等のプロファイラー用) の作成
 name: CI
 
 on:
@@ -17,20 +22,29 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Build and test (${{ matrix.config }})
+    name: ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        config: [Debug, Release]
+        include:
+          - name: Debug (leak check)
+            config: Debug
+            asan: OFF
+          - name: Debug + ASan
+            config: Debug
+            asan: ON
+          - name: Release
+            config: Release
+            asan: OFF
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # MSVC の環境 (cl.exe / rc.exe / Windows SDK) は Visual Studio 付属の DevShell で読み込む (外部のアクションに頼らない)。
-      # 環境変数はステップをまたいで残らないので、構成・ビルド・テストを 1 つのステップで行う
+      # MSVC の環境 (cl.exe / rc.exe / Windows SDK / ASan のランタイム DLL) は Visual Studio 付属の DevShell で読み込む
+      # (外部のアクションに頼らない)。環境変数はステップをまたいで残らないので、構成・ビルド・テストを 1 つのステップで行う
       - name: Configure, build and test
         shell: pwsh
         run: |
@@ -42,7 +56,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=${{ matrix.config }} `
             -DHOVERSIZE_BUILD_TESTS=ON `
             -DHOVERSIZE_BUILD_BENCHMARKS=ON `
-            -DHOVERSIZE_WARNINGS_AS_ERRORS=ON
+            -DHOVERSIZE_WARNINGS_AS_ERRORS=ON `
+            -DHOVERSIZE_ENABLE_ASAN=${{ matrix.asan }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           cmake --build build
@@ -51,10 +66,12 @@ jobs:
           ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload HoverSize.exe
+      - name: Upload HoverSize.exe and PDB
         if: matrix.config == 'Release'
         uses: actions/upload-artifact@v4
         with:
           name: HoverSize-${{ github.sha }}
-          path: build/HoverSize.exe
+          path: |
+            build/HoverSize.exe
+            build/HoverSize.pdb
           if-no-files-found: error

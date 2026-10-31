@@ -411,6 +411,23 @@ USN ジャーナルによる無効化 (Phase 3):
 
 ---
 
+### 5.2 品質保証とプロファイリング
+
+| 仕組み | 構成 | 内容 |
+| :--- | :--- | :--- |
+| 警告をエラーにする | `HOVERSIZE_WARNINGS_AS_ERRORS=ON` (CI) | 自前のターゲットにだけ `/WX` を付ける (外部ライブラリの警告では失敗しない) |
+| メモリリーク検出 | Debug (ASan なし) | `tests/test_main.cpp`。テストの実行前にデバッグヒープのチェックポイントを取り、実行後に「チェックポイント以降に確保されてまだ生きているブロック」を `_CrtMemDumpAllObjectsSince` で数える。1 つでもあれば終了コード 1 |
+| AddressSanitizer | `HOVERSIZE_ENABLE_ASAN=ON` (Debug) | `/fsanitize=address`。範囲外アクセス・解放後の使用などで即座に終了コード 1 |
+| プロファイリング | Release | `/Zi` + リンク時 `/DEBUG:FULL` で PDB を出す。`/OPT:REF` `/OPT:ICF` を明示して最適化を保つ |
+
+リーク検出の実装で分かったこと (実測):
+
+* **ヒープの合計サイズの増減では判定できない**: テストの実行中に、実行前から確保されていたメモリ (Catch2 の静的初期化で確保したもの) が解放されると相殺され、1 バイトのリークを見逃した。チェックポイント以降に確保されたブロックを 1 つずつ数える方式にした。
+* **Catch2 のメッセージ保持領域がリークに見える**: Catch2 は CAPTURE 等のメッセージを関数内 static の変数に持ち、プロセスの終了まで解放しない (Debug の STL は vector ごとに 16 バイトの管理領域も確保する)。`CATCH_CONFIG_THREAD_SAFE_ASSERTIONS` で thread_local にし、テストを別スレッドで実行してスレッドの終了後に確認する。
+* **テストの中で static に持つ資源もリークに見える**: 走査のテストで共有していた static な `ScanPool` (250 KB) が検出されたので、テストごとに作って破棄するようにした。
+* **ASan ビルドではリーク検出が働かない**: ASan が確保をデバッグヒープから置き換えるため、わざと 1 バイト漏らしても検出されなかった (MSVC の ASan は LeakSanitizer に対応していない)。CI では Debug と Debug + ASan を別の構成にしている。
+* `/fsanitize=address` は外部ライブラリを含む全ターゲットに付ける (STL のアノテーションがオブジェクト間で揃わないとリンクエラー LNK2038 になるため)。`/RTC1` と `/INCREMENTAL` は ASan と併用できないので外す。
+
 ## 6. プロジェクトディレクトリ構成
 
 ```
@@ -423,7 +440,7 @@ HoverSize/
 ├── LICENSE
 ├── README.md
 ├── .github/
-│   └── workflows/ci.yml          # Windows (MSVC) で Debug / Release をビルドしてテスト (警告はエラー)
+│   └── workflows/ci.yml          # Windows (MSVC) で Debug (リーク検出) / Debug + ASan / Release をビルドしてテスト (警告はエラー)
 ├── docs/
 │   └── SPECIFICATION.md
 ├── include/
@@ -469,6 +486,7 @@ HoverSize/
 │       └── tooltip_suppressor.cpp
 ├── tests/                        # Catch2 (HOVERSIZE_BUILD_TESTS=ON)
 │   ├── file_tree.hpp             # テスト・ベンチマーク用のファイルツリー作成
+│   ├── test_main.cpp             # テストのエントリーポイント (Debug でメモリリークを検出する)
 │   ├── test_cache_manager.cpp
 │   ├── test_file_info.cpp
 │   ├── test_hover_surface.cpp    # 場所の判定・アドレスバーの解析・複数フォルダーからの解決
@@ -526,3 +544,5 @@ HoverSize/
 * [x] アプリアイコンとバージョン情報リソース (v1.0.0.0)
 * [x] エクスプローラーのナビゲーションペイン・デスクトップ・ファイルダイアログへの対応 (ダイアログのナビゲーションペインは対象外)
 * [x] GitHub Actions による CI (Debug / Release、警告をエラーにする `HOVERSIZE_WARNINGS_AS_ERRORS`)
+* [x] メモリ検査: CRT デバッグヒープによるリーク検出 (Debug)、AddressSanitizer (`HOVERSIZE_ENABLE_ASAN`)、CI で両方を実行
+* [x] Release ビルドでの PDB 出力 (Intel VTune Profiler の行単位の Hotspots 解析用)

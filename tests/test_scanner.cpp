@@ -18,15 +18,13 @@ using hoversize::testing::TempDir;
 namespace
 {
 
-ScanPool& TestPool()
-{
-  static ScanPool pool(4);
-  return pool;
-}
+// プールはテストごとに作って破棄する (静的に持つと、テストの終了後も残るメモリがリーク検出に掛かるため)
+constexpr uint32_t kTestPoolThreads = 4;
 
 ScanResult ScanAndWait(const std::filesystem::path& root, const ScanOptions& options = {})
 {
-  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, root.wstring(), 1, nullptr, 0, options);
   job.Wait();
   REQUIRE(job.IsFinished());
   CHECK_FALSE(job.IsCancelled());
@@ -146,7 +144,8 @@ TEST_CASE("ScanJob stops when requested", "[scanner]")
     CreateSizedFile(dir / L"f.bin", 10);
   }
 
-  ScanJob job(TestPool(), temp.path().wstring(), 1, nullptr, 0);
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0);
   job.RequestStop();
   job.Wait();
   CHECK(job.IsFinished());
@@ -212,7 +211,8 @@ TEST_CASE("ScanJob returns a partial result when the timeout expires", "[scanner
   options.max_workers = 1;
   options.timeout = std::chrono::milliseconds(1);
 
-  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, root.wstring(), 1, nullptr, 0, options);
   job.Wait();
   const ScanResult result = job.Snapshot();
   CHECK(job.IsFinished());
@@ -228,7 +228,8 @@ TEST_CASE("ScanJob completes normally within the timeout", "[scanner][timeout]")
   ScanOptions options;
   options.timeout = std::chrono::seconds(60);
 
-  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, root.wstring(), 1, nullptr, 0, options);
   job.Wait();
   const ScanResult result = job.Snapshot();
   CHECK_FALSE(result.timed_out);
@@ -251,7 +252,8 @@ TEST_CASE("A stop request is a cancellation, not a timeout", "[scanner][timeout]
   options.max_workers = 1;
   options.timeout = std::chrono::seconds(60);
 
-  ScanJob job(TestPool(), root.wstring(), 1, nullptr, 0, options);
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, root.wstring(), 1, nullptr, 0, options);
   job.RequestStop();
   job.Wait();
   CHECK_FALSE(job.Snapshot().timed_out);

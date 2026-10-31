@@ -9,11 +9,31 @@ endif()
 option(HOVERSIZE_BUILD_TESTS "Catch2 による単体テストをビルドする" OFF)
 option(HOVERSIZE_BUILD_BENCHMARKS "Google Benchmark による KPI 計測をビルドする" OFF)
 option(HOVERSIZE_WARNINGS_AS_ERRORS "自前のコードの警告をエラーにする (CI 用。外部ライブラリには適用しない)" OFF)
+option(HOVERSIZE_ENABLE_ASAN "AddressSanitizer (/fsanitize=address) でビルドする (外部ライブラリを含む全ターゲット)" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Release でも PDB を出す (Intel VTune Profiler の Hotspots 解析で、関数・行単位に結果を対応付けるため)。
+# コンパイルは /Zi (CMP0141 の仕組みで指定し、PDB の出力先・/FS は CMake に任せる)、リンクは /DEBUG:FULL。
+# /DEBUG を付けると既定で /OPT:REF と /OPT:ICF が無効になるので、Release の最適化を保つために明示する
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,Release,RelWithDebInfo>:ProgramDatabase>")
+add_link_options(
+  $<$<CONFIG:Release>:/DEBUG:FULL>
+  $<$<CONFIG:Release>:/OPT:REF>
+  $<$<CONFIG:Release>:/OPT:ICF>
+)
+
+if(HOVERSIZE_ENABLE_ASAN)
+  # STL のアノテーション (annotate_vector 等) はオブジェクト間で揃っていないとリンクエラー (LNK2038) になるので、
+  # 外部ライブラリを含むすべてのターゲットを ASan でビルドする。FetchContent より前に設定する。
+  # /RTC (ランタイムチェック) と /INCREMENTAL は ASan と併用できない
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/fsanitize=address>)
+  add_link_options(/INCREMENTAL:NO)
+  string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+endif()
 
 include(FetchContent)
 
