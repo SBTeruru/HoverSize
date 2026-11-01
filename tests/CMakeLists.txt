@@ -18,7 +18,6 @@ add_executable(hoversize_tests
   test_file_info.cpp
   test_hover_surface.cpp
   test_path_util.cpp
-  test_privilege.cpp
   test_scanner.cpp
   test_settings.cpp
   test_startup.cpp

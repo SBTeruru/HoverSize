@@ -93,7 +93,6 @@ add_library(hoversize_core STATIC
   src/core/hover_surface.cpp
   src/core/nt_api.cpp
   src/core/path_fetcher.cpp
-  src/core/privilege.cpp
   src/core/scanner.cpp
   src/core/settings.cpp
   src/core/startup.cpp

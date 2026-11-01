@@ -17,6 +17,7 @@
 using namespace hoversize::core;
 using hoversize::testing::CreateJunction;
 using hoversize::testing::CreateSizedFile;
+using hoversize::testing::LockedFolder;
 using hoversize::testing::TempDir;
 
 namespace
@@ -137,6 +138,41 @@ TEST_CASE("ScanJob reports a missing folder as partial", "[scanner]")
   const ScanResult result = ScanAndWait(temp.path() / L"missing");
   CHECK(result.is_partial);
   CHECK(result.file_count == 0);
+}
+
+TEST_CASE("ScanJob reports a folder whose ACL denies access as partial", "[scanner]")
+{
+  TempDir temp;
+  const auto locked_path = temp.path() / L"locked";
+  std::filesystem::create_directory(locked_path);
+  CreateSizedFile(temp.path() / L"open.bin", 10);
+  CreateSizedFile(locked_path / L"secret.bin", 20);
+  const LockedFolder locked(locked_path);
+  REQUIRE(locked.locked());
+
+  // 特権を使わないので、読めないフォルダーの中身は数えず「概算」にする (走査自体は最後まで終わる)
+  const ScanResult result = ScanAndWait(temp.path());
+  CHECK(result.is_complete);
+  CHECK(result.is_partial);
+  CHECK(result.folder_count == 1);
+  CHECK(result.file_count == 1);
+  CHECK(result.total_bytes == 10);
+}
+
+TEST_CASE("LockedFolder restores the folder so that it can be deleted", "[scanner]")
+{
+  TempDir temp;
+  const auto locked_path = temp.path() / L"locked";
+  std::filesystem::create_directory(locked_path);
+  CreateSizedFile(locked_path / L"secret.bin", 20);
+  {
+    const LockedFolder locked(locked_path);
+    REQUIRE(locked.locked());
+  }
+  std::error_code error;
+  std::filesystem::remove_all(locked_path, error);
+  CHECK_FALSE(error);
+  CHECK_FALSE(std::filesystem::exists(locked_path));
 }
 
 TEST_CASE("ScanJob stops when requested", "[scanner]")

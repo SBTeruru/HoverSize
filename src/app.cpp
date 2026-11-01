@@ -1,7 +1,6 @@
 #include "app.hpp"
 
 #include "core/path_util.hpp"
-#include "core/privilege.hpp"
 #include "core/startup.hpp"
 #include "resource.h"
 #include "version.h"
@@ -47,27 +46,6 @@ ui::OverlayRenderer ToOverlayRenderer(core::RendererSetting renderer)
 {
   // "dcomp" は DirectComposition を試し、使えなければ GDI にする
   return renderer == core::RendererSetting::kGdi ? ui::OverlayRenderer::kGdi : ui::OverlayRenderer::kAuto;
-}
-
-// System32 のメモ帳で file を開く。関連付けやシェルを経由せず、フルパスで直接起動する
-bool LaunchSystemNotepad(const std::filesystem::path& file)
-{
-  const std::wstring notepad = core::SystemDirectoryPath(L"notepad.exe");
-  if (notepad.empty())
-  {
-    return false;
-  }
-  std::wstring command_line = L"\"" + notepad + L"\" \"" + file.wstring() + L"\"";
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  if (!CreateProcessW(notepad.c_str(), command_line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
-  {
-    return false;
-  }
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return true;
 }
 
 } // namespace
@@ -411,13 +389,11 @@ void App::OnTrayIcon(LPARAM lparam)
 
 void App::ShowAbout()
 {
-  const wchar_t* backup = core::IsPrivilegeEnabled(SE_BACKUP_NAME) ? L"有効" : L"無効 (管理者として実行すると有効になります)";
   const std::wstring text = std::format(L"HoverSize {}\n\n"
                                         L"エクスプローラーでフォルダーやファイルにカーソルを合わせると、サイズなどをツールチップで表示します。\n\n"
-                                        L"設定ファイル: {}\n"
-                                        L"システム領域の完全走査: {}\n\n"
+                                        L"設定ファイル: {}\n\n"
                                         L"Copyright (c) 2026 SBTeruru\nMIT License",
-    HOVERSIZE_VERSION_WSTRING, settings_path_.empty() ? L"(なし)" : settings_path_.wstring(), backup);
+    HOVERSIZE_VERSION_WSTRING, settings_path_.empty() ? L"(なし)" : settings_path_.wstring());
   MSGBOXPARAMSW params{};
   params.cbSize = sizeof(params);
   params.hwndOwner = hwnd_;
@@ -433,18 +409,14 @@ void App::OpenSettingsFile()
 {
   // 消されていたら既定値で作り直してから開く
   settings_ = core::LoadOrCreateSettings(settings_path_);
-  // 管理者として実行中は、.json の関連付け (HKCU にあり、同じユーザーの権限で書き換えられる) で開くと、
-  // 関連付けられたアプリまで管理者権限で起動してしまう。System32 のメモ帳だけを使う
-  if (core::IsProcessElevated())
-  {
-    LaunchSystemNotepad(settings_path_);
-    return;
-  }
-  // 既定のアプリ (.json の関連付け) で開き、関連付けが無ければメモ帳で開く
+  // 既定のアプリ (.json の関連付け) で開き、関連付けが無ければメモ帳で開く。
+  // メモ帳は System32 のフルパスで指定する (名前だけだと、カレントディレクトリなどにある同名の exe を拾うおそれがあるため)
   const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", settings_path_.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
   if (result <= 32)
   {
-    LaunchSystemNotepad(settings_path_);
+    const std::wstring notepad = core::SystemDirectoryPath(L"notepad.exe");
+    const std::wstring arguments = L"\"" + settings_path_.wstring() + L"\"";
+    ShellExecuteW(hwnd_, L"open", notepad.empty() ? L"notepad.exe" : notepad.c_str(), arguments.c_str(), nullptr, SW_SHOWNORMAL);
   }
 }
 

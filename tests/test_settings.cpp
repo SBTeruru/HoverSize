@@ -66,6 +66,13 @@ TEST_CASE("The default settings scan without a timeout", "[settings]")
   CHECK(Unwrap(ParseSettings("{}")).scan_timeout_ms == 0);
 }
 
+TEST_CASE("Settings no longer has the backup privilege key", "[settings]")
+{
+  // v1.1.0 の開発中にあったキー。残っていても無視し、書き出すファイルにも含めない
+  CHECK(Unwrap(ParseSettings(R"({ "enable_backup_privilege": true })")) == Settings{});
+  CHECK(SerializeSettings(Settings{}).find("enable_backup_privilege") == std::string::npos);
+}
+
 TEST_CASE("ParseSettings rejects broken JSON", "[settings]")
 {
   CHECK_FALSE(ParseSettings("{ \"debounce_ms\": ").has_value());

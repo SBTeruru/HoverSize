@@ -5,12 +5,14 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <format>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace hoversize::testing
 {
@@ -102,6 +104,54 @@ public:
 
 private:
   std::filesystem::path path_;
+};
+
+// フォルダーの DACL を空 (誰にもアクセスを許さない) にし、破棄で元の DACL に戻す (TempDir が消せるように)。
+// 所有者は DACL に関係なく DACL を書き換えられる。
+// SetNamedSecurityInfoW は中のファイルにも継承を伝える (ファイルの DACL まで空になり、後で消せなくなる) ので、
+// 継承を伝えない SetFileSecurityW でフォルダー自身の DACL だけを書き換える
+class LockedFolder
+{
+public:
+  explicit LockedFolder(std::filesystem::path path)
+    : path_(std::move(path))
+  {
+    DWORD size = 0;
+    GetFileSecurityW(path_.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &size);
+    original_.resize(size);
+    if (size == 0 || !GetFileSecurityW(path_.c_str(), DACL_SECURITY_INFORMATION, original_.data(), size, &size))
+    {
+      return;
+    }
+    InitializeAcl(&acl_, sizeof(acl_), ACL_REVISION);
+    SECURITY_DESCRIPTOR descriptor{};
+    InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorDacl(&descriptor, TRUE, &acl_, FALSE);
+    SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+    locked_ = SetFileSecurityW(path_.c_str(), DACL_SECURITY_INFORMATION, &descriptor) != FALSE;
+  }
+
+  ~LockedFolder()
+  {
+    if (locked_)
+    {
+      SetFileSecurityW(path_.c_str(), DACL_SECURITY_INFORMATION, original_.data());
+    }
+  }
+
+  LockedFolder(const LockedFolder&) = delete;
+  LockedFolder& operator=(const LockedFolder&) = delete;
+
+  [[nodiscard]] bool locked() const noexcept
+  {
+    return locked_;
+  }
+
+private:
+  std::filesystem::path path_;
+  std::vector<std::byte> original_; // 元のセキュリティ記述子 (DACL)
+  ACL acl_{};
+  bool locked_ = false;
 };
 
 // ベンチマーク用のツリー。file_count 個のファイルを 100 個ずつのフォルダーに分け、

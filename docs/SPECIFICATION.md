@@ -11,7 +11,7 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 * **ビルドシステム**: CMake 3.25+ / Ninja
 * **対象コンパイラ**: MSVC (`cl.exe`) のみ (Visual Studio 2022 / 2026)
 * **対象 OS**: Windows 10 1709 (Fall Creators Update) 以降 / Windows 11 (x64)
-* **実行権限**: 通常権限 (`asInvoker`)。管理者権限は要求しない。管理者として実行された場合だけ、バックアップ特権で ACL に関係なく走査する (§1.1)
+* **実行権限**: 通常権限 (`asInvoker`)。管理者権限は要求せず、特権も使わない (§1.1)
 * **主要 API**: Win32 API, UI Automation, Shell COM API, NT Native API (`ntdll.dll`), DirectComposition + Direct2D + DirectWrite (WARP) / GDI (フォールバック)
 * **外部ライブラリ** (すべて CMake の `FetchContent` でバージョンを固定して取得):
   * `moodycamel::ConcurrentQueue` v1.0.4 (並列走査のタスクキュー、本体で使用)
@@ -23,13 +23,10 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 
 管理者権限で動かすと、通常権限 (Medium IL) の Explorer に対して `IShellWindows` などの Shell COM を操作できなくなる。パス取得を優先し、常に `asInvoker` で動作させる。管理者権限が前提の機能 (USN ジャーナルの読み取りなど) は「使えれば使う」扱いとし、使えなければ安全にフォールバックする。
 
-* **バックアップ特権 (v1.1.0)**: 起動時に `SeBackupPrivilege` の有効化を試みる (`core::EnableBackupPrivilege()`、`OpenProcessToken` + `AdjustTokenPrivileges`)。
-  * 有効にできるのは、ユーザーが「管理者として実行」したときだけ。この特権は Administrators / Backup Operators のトークンにしかなく、UAC で制限されたトークンからは外されているため。
-  * 有効にできた場合: 走査でディレクトリを開くとき (`FILE_FLAG_BACKUP_SEMANTICS` / `FILE_OPEN_FOR_BACKUP_INTENT`、どちらも以前から指定済み) に ACL の読み取り制限を越えられる。システム領域や他ユーザーのフォルダーも「概算」にならずに走査できる。
-  * 有効にできなかった場合 (通常の起動): エラーにせず従来通り動く。読めない項目は「一部の項目にアクセスできませんでした」を表示する。
-  * 状態は「HoverSize について」に表示する (「システム領域の完全走査: 有効 / 無効」)。
-  * **昇格中の外部プログラムの起動**: 管理者として実行中に「設定ファイルを開く」で `.json` の関連付けを使うと、関連付けられたアプリまで管理者権限で起動する。関連付けは HKCU にあり、同じユーザーの権限で書き換えられる。そのため昇格中は関連付けを使わず、`GetSystemDirectoryW` で得た System32 の `notepad.exe` を `CreateProcessW` にフルパスで渡して起動する (`core::IsProcessElevated()` で判定)。関連付けが無いときのメモ帳の起動も同じ方法にした (名前だけで起動すると、カレントディレクトリや PATH 上の同名の exe を拾うおそれがあるため)。
-  * **注意**: 上記の通り、管理者として実行すると Explorer のパス取得 (`IShellWindows`) ができなくなるおそれがある。管理者として実行したときにパス取得が動くかは実機で確認する。動かない場合は、走査だけを昇格したプロセスで行う方式 (計画の論点 A の方式 3) を検討する。
+* **特権は使わない (v1.1.0 で決定)**: アクセス制限のあるフォルダー (システム領域など) まで数えるため、開発中に `SeBackupPrivilege` を有効にする方式 (管理者として実行したときだけ有効化) を試したが、取りやめた。
+  * 管理者として実行して特権を有効にしたところ、Norton が `IDP.Generic` (振る舞いによる汎用検出) として exe を削除し、同じ場所への書き込みも止めた。署名の無い exe が、管理者権限・ACL を越える特権・システム全体のマウスフック・他のプロセスの UI Automation を組み合わせて使うと、情報を盗むツールの振る舞いに似て見えると考えられる (誤検知)。
+  * 管理者として実行すると、上記の通りパス取得が動かなくなるおそれもある。
+  * そのため、昇格や特権に依存する処理 (特権の有効化・昇格時の分岐) はすべて削除し、標準ユーザーの権限だけで動かす。読めない項目は「一部の項目にアクセスできませんでした」として「概算」を表示する。
 
 ---
 
@@ -141,7 +138,7 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
   | 項目 | 動作 |
   | :--- | :--- |
   | HoverSize について | バージョン・設定ファイルの場所・著作権を表示する |
-  | 設定ファイルを開く | `config.json` を既定のアプリで開く (`.json` の関連付けが無ければメモ帳)。消されていれば既定値で作り直してから開く。管理者として実行中は関連付けを使わず、常にメモ帳で開く (§1.1) |
+  | 設定ファイルを開く | `config.json` を既定のアプリで開く (`.json` の関連付けが無ければメモ帳)。消されていれば既定値で作り直してから開く。メモ帳は System32 のフルパスで指定する (同名の別の exe を拾わないため) |
   | Windows 起動時に実行 | 自動実行の登録 / 解除 (§2.8)。この exe が登録されているときにチェックが付く |
   | 一時停止 / 再開 | 一時停止中はマウスフックを外し、何も表示しない。トレイのツールチップに「(一時停止中)」と出す |
   | 終了 | |
@@ -266,7 +263,7 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
   * 情報クラスの値は `ULONG` で扱う。winternl.h の `FILE_INFORMATION_CLASS` には 1 しか定義が無く、範囲外の値を列挙型へキャストすると未定義動作になるため。
 * **ディレクトリのオープン**: ルートだけ `CreateFileW` (`\\?\` 形式のパス) で開き、サブディレクトリは `NtOpenFile` で **親ディレクトリのハンドル + 相対名** (`OBJECT_ATTRIBUTES.RootDirectory`) で開く。フルパス文字列は組み立てない。
   * 列挙で得た名前そのものを使うので、大文字小文字を区別して開く (大文字小文字を区別するフォルダーにも対応)。
-  * どちらもバックアップの意図 (`FILE_FLAG_BACKUP_SEMANTICS` / `FILE_OPEN_FOR_BACKUP_INTENT`) を付けて開く。バックアップ特権が有効なら、ACL に関係なく列挙できる (§1.1)。要求するアクセス権は `FILE_LIST_DIRECTORY | SYNCHRONIZE` だけ。
+  * `CreateFileW` でディレクトリを開くには `FILE_FLAG_BACKUP_SEMANTICS` が必須 (v1.0 から指定)。`NtOpenFile` の `FILE_OPEN_FOR_BACKUP_INTENT` も v1.0 から指定している。どちらも特権を有効にしていないので ACL は越えず、読めないフォルダーは「概算」になる。要求するアクセス権は `FILE_LIST_DIRECTORY | SYNCHRONIZE` だけ。
 * **並列走査** (`ScanPool`):
   * 常駐スレッドプール + `moodycamel::BlockingConcurrentQueue` (ConcurrentQueue にセマフォを加えたもの)。タスクは「1 つのディレクトリハンドル」。
   * 各スレッドは受け取ったディレクトリを **自分で深さ優先に辿る**。開いたままのハンドルは深さ分だけで済む。
@@ -478,7 +475,7 @@ HoverSize/
 │   └── workflows/ci.yml          # Windows (MSVC) で Debug (リーク検出) / Debug + ASan / Release をビルドしてテスト (警告はエラー)
 ├── docs/
 │   ├── DEVELOPMENT.md            # ビルド・テスト・ベンチマーク・ASan・プロファイリング・CI
-│   ├── PLAN-v1.1.0.md            # v1.1.0 (ストリーミング走査・バックアップ特権) の開発計画
+│   ├── PLAN-v1.1.0.md            # v1.1.0 (ストリーミング走査) の開発計画
 │   ├── SPECIFICATION.md
 │   └── images/icon.png           # README 用のアイコン (res/HoverSize.ico の 128px)
 ├── include/
@@ -489,7 +486,6 @@ HoverSize/
 │   │   ├── hover_surface.hpp     # 場所の判定 (ファイル一覧・ナビゲーションペイン・デスクトップ・ダイアログ)
 │   │   ├── path_fetcher.hpp      # UIA + Shell COM によるパス取得
 │   │   ├── path_util.hpp         # \\?\ 変換・パス結合・比較
-│   │   ├── privilege.hpp         # トークンの特権の有効化 (バックアップ特権)
 │   │   ├── scanner.hpp           # ScanPool (スレッドプール) / ScanJob (非同期走査・制限時間)
 │   │   ├── settings.hpp          # config.json の読み書き・変更の監視
 │   │   ├── startup.hpp           # Windows 起動時の自動実行 (レジストリの Run キー)
@@ -512,7 +508,6 @@ HoverSize/
 │   │   ├── file_info.cpp
 │   │   ├── nt_api.hpp / .cpp     # ntdll の Native API の宣言と実行時取得 (core 内部専用)
 │   │   ├── path_fetcher.cpp
-│   │   ├── privilege.cpp
 │   │   ├── scanner.cpp
 │   │   ├── settings.cpp
 │   │   ├── startup.cpp
@@ -531,8 +526,7 @@ HoverSize/
 │   ├── test_file_info.cpp
 │   ├── test_hover_surface.cpp    # 場所の判定・アドレスバーの解析・複数フォルダーからの解決
 │   ├── test_path_util.cpp
-│   ├── test_privilege.cpp        # 特権の有効化・無効化、ACL で拒否したフォルダーの走査 (特権の有無で分岐)
-│   ├── test_scanner.cpp          # 列挙 API × 並列数の全組み合わせ・制限時間・返らない I/O の取り消し・走査中 → 完了の推移
+│   ├── test_scanner.cpp          # 列挙 API × 並列数の全組み合わせ・制限時間・返らない I/O の取り消し・走査中 → 完了の推移・ACL で拒否したフォルダー
 │   ├── test_settings.cpp         # 既定値・不正な値・壊れた JSON・新規作成
 │   ├── test_startup.cpp          # 自動実行の登録 / 解除 (テスト用のレジストリキーで行う)
 │   └── test_usn_monitor.cpp      # 変更の検知・祖先の無効化・移動・フォールバック
@@ -592,5 +586,4 @@ HoverSize/
 ### Phase 5: プログレッシブストリーミング走査 (v1.1.0)
 * [x] 既定の制限時間を無制限にし、走査中は `…` 付きで数え上げ、完了で確定値 (`is_complete`) にする
 * [x] 中断した途中の結果はキャッシュしない (`IsCacheable()`)
-* [x] 管理者として実行されたときのバックアップ特権 (`SeBackupPrivilege`) の有効化 (best-effort)
-* [ ] 管理者として実行したときのパス取得 (`IShellWindows`) の実機確認
+* [x] 標準ユーザーの権限だけで動かす (バックアップ特権の有効化は Norton の `IDP.Generic` 誤検知を受けて取りやめ、昇格・特権に依存する処理はすべて削除)
