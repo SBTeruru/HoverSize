@@ -82,6 +82,21 @@ TEST_CASE("CacheManager keeps the previous entry when an interrupted result is s
   CHECK(hoversize::testing::Unwrap(result).total_bytes == 100);
 }
 
+TEST_CASE("CacheManager::Clear removes every entry", "[cache]")
+{
+  CacheManager cache(4, std::chrono::seconds(60));
+  REQUIRE(cache.Store(MakeKey(1), MakeStats(100)));
+  REQUIRE(cache.Store(MakeKey(2), MakeStats(200)));
+  cache.Clear();
+  CHECK(cache.size() == 0);
+  CHECK(cache.Find(MakeKey(1)) == nullptr);
+  CHECK(cache.Find(MakeKey(2)) == nullptr);
+  CHECK_FALSE(cache.HasVolume(1));
+  // クリアした後も使える
+  CHECK(cache.Store(MakeKey(3), MakeStats(300)));
+  CHECK(cache.Find(MakeKey(3)) != nullptr);
+}
+
 TEST_CASE("CacheManager overwrites an existing entry", "[cache]")
 {
   CacheManager cache(4, std::chrono::seconds(60));

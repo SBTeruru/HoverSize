@@ -32,6 +32,10 @@ constexpr UINT kMaintenanceMs = 60'000;
 // 設定ファイルの変更通知からこの時間待って読み直す (エディターは保存で何度か書き込むことがある)
 constexpr UINT_PTR kSettingsReloadTimerId = 3;
 constexpr UINT kSettingsReloadDelayMs = 300;
+// 走査中だけ、この間隔で集計値と経過時間の表示を進める
+// (走査の経過通知は走査が進んだときしか来ないので、1 回の I/O が返らない間も止まって見えないようにする)
+constexpr UINT_PTR kScanTickTimerId = 4;
+constexpr UINT kScanTickMs = 250;
 
 constexpr UINT kTrayIconId = 1;
 
@@ -41,6 +45,7 @@ constexpr UINT kMenuOpenSettings = 2;
 constexpr UINT kMenuStartup = 3;
 constexpr UINT kMenuPause = 4;
 constexpr UINT kMenuExit = 5;
+constexpr UINT kMenuClearCache = 6;
 
 ui::OverlayRenderer ToOverlayRenderer(core::RendererSetting renderer)
 {
@@ -188,6 +193,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
       KillTimer(hwnd_, kSettingsReloadTimerId);
       ReloadSettings();
     }
+    else if (wparam == kScanTickTimerId)
+    {
+      OnScanTick();
+    }
     return 0;
   case WM_APP_PATH_RESOLVED:
     OnPathResolved();
@@ -208,6 +217,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
     KillTimer(hwnd_, kDebounceTimerId);
     KillTimer(hwnd_, kMaintenanceTimerId);
     KillTimer(hwnd_, kSettingsReloadTimerId);
+    KillTimer(hwnd_, kScanTickTimerId);
     RemoveTrayIcon();
     ClearTarget();
     PostQuitMessage(0);
@@ -330,7 +340,23 @@ void App::OnScanUpdate(uint32_t job_id)
       cache_.Store(*target_->cache_key, stats_, CacheTtlFor(target_->cache_key->volume_serial));
     }
     scan_.reset();
+    KillTimer(hwnd_, kScanTickTimerId);
   }
+  if (overlay_->IsVisible())
+  {
+    overlay_->Update(BuildContent());
+  }
+}
+
+void App::OnScanTick()
+{
+  // 完了は OnScanUpdate で扱う (完了の通知の後でタイマーを止める)
+  if (!scan_ || !scanning_)
+  {
+    KillTimer(hwnd_, kScanTickTimerId);
+    return;
+  }
+  stats_ = scan_->Snapshot();
   if (overlay_->IsVisible())
   {
     overlay_->Update(BuildContent());
@@ -351,6 +377,7 @@ void App::OnTrayIcon(LPARAM lparam)
   HMENU menu = CreatePopupMenu();
   AppendMenuW(menu, MF_STRING, kMenuAbout, L"HoverSize について(&A)");
   AppendMenuW(menu, MF_STRING | (settings_path_.empty() ? MF_GRAYED : 0), kMenuOpenSettings, L"設定ファイルを開く(&S)");
+  AppendMenuW(menu, MF_STRING, kMenuClearCache, L"キャッシュをクリア(&C)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (startup ? MF_CHECKED : 0), kMenuStartup, L"Windows 起動時に実行(&W)");
   AppendMenuW(menu, MF_STRING, kMenuPause, paused_ ? L"再開(&R)" : L"一時停止(&P)");
@@ -372,6 +399,9 @@ void App::OnTrayIcon(LPARAM lparam)
     break;
   case kMenuOpenSettings:
     OpenSettingsFile();
+    break;
+  case kMenuClearCache:
+    ClearCache();
     break;
   case kMenuStartup:
     ToggleStartup();
@@ -418,6 +448,13 @@ void App::OpenSettingsFile()
     const std::wstring arguments = L"\"" + settings_path_.wstring() + L"\"";
     ShellExecuteW(hwnd_, L"open", notepad.empty() ? L"notepad.exe" : notepad.c_str(), arguments.c_str(), nullptr, SW_SHOWNORMAL);
   }
+}
+
+void App::ClearCache()
+{
+  // 次のホバーから走査し直す。表示中の結果はそのまま (カーソルを外すと消える)。
+  // キャッシュの無くなったボリュームの変更の追跡は、次のメンテナンス (OnMaintenance) でやめる
+  cache_.Clear();
 }
 
 void App::ToggleStartup()
@@ -481,6 +518,7 @@ void App::StartScan()
   scan_stale_ = false;
   scanning_ = true;
   stats_ = {};
+  SetTimer(hwnd_, kScanTickTimerId, kScanTickMs, nullptr);
   core::ScanOptions options;
   options.timeout = settings_.scan_timeout();
   scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE, options);
@@ -545,6 +583,7 @@ void App::ClearTarget()
 {
   // 破棄で停止を要求する (走査スレッドの終了は待たない)
   scan_.reset();
+  KillTimer(hwnd_, kScanTickTimerId);
   if (overlay_)
   {
     overlay_->Hide();

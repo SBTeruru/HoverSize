@@ -151,6 +151,12 @@ size_t CacheManager::PurgeExpired()
   });
 }
 
+void CacheManager::Clear() noexcept
+{
+  index_.clear();
+  lru_.clear();
+}
+
 bool CacheManager::HasVolume(uint64_t volume_serial) const
 {
   return std::ranges::any_of(lru_, [volume_serial](const Entry& entry)

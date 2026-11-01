@@ -48,6 +48,7 @@ private:
   void OnDebounceElapsed();
   void OnPathResolved();
   void OnScanUpdate(uint32_t job_id);
+  void OnScanTick();
   void OnCacheInvalidated();
   void OnMaintenance();
   void OnTrayIcon(LPARAM lparam);
@@ -56,6 +57,7 @@ private:
   // トレイメニューの各項目
   void ShowAbout();
   void OpenSettingsFile();
+  void ClearCache();
   void ToggleStartup();
   void SetPaused(bool paused);
 

@@ -174,8 +174,9 @@ std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
   }
 
   const core::ScanResult& stats = content.stats;
-  // 走査中の値には「…」(まだ増える)、制限時間で打ち切った概算の値には「+」(実際はこれ以上ある) を付ける
-  const wchar_t* more = content.scanning ? L"…" : stats.timed_out ? L"+" : L"";
+  // 走査中の値には「…」(まだ増える) を付ける。走査を終えた値でも、制限時間で打ち切った・読めない項目があった概算には
+  // 「+」(実際はこれ以上ある) を付ける。どちらの理由かは状態の行で示す
+  const wchar_t* more = content.scanning ? L"…" : (stats.timed_out || stats.is_partial) ? L"+" : L"";
   lines.push_back({ std::format(L"サイズ: {}{} (ディスク上 {}{})", FormatSize(stats.total_bytes), more, FormatSize(stats.allocated_bytes), more), LineStyle::kBody });
   if (!stats.child_folder_names.empty())
   {

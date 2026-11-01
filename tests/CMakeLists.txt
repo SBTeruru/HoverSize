@@ -17,11 +17,14 @@ add_executable(hoversize_tests
   test_cache_manager.cpp
   test_file_info.cpp
   test_hover_surface.cpp
+  test_overlay_style.cpp
   test_path_util.cpp
   test_scanner.cpp
   test_settings.cpp
   test_startup.cpp
   test_usn_monitor.cpp
+  # 表示する行の組み立て (描画やウィンドウには依存しない) はアプリ本体のソースを直接テストする
+  ${PROJECT_SOURCE_DIR}/src/ui/overlay_style.cpp
 )
 
 # 走査のテストは、返らない I/O を再現するために hoversize_core 内部の nt_api.hpp (SetApiForTesting) を使う

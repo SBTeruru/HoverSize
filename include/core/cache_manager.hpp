@@ -64,6 +64,8 @@ public:
   void InvalidateVolume(uint64_t volume_serial);
   // 期限切れのエントリをすべて消し、消した数を返す
   size_t PurgeExpired();
+  // すべてのエントリを消す (トレイメニューの「キャッシュをクリア」)
+  void Clear() noexcept;
   [[nodiscard]] bool HasVolume(uint64_t volume_serial) const;
 
   [[nodiscard]] size_t size() const noexcept
