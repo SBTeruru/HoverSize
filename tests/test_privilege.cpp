@@ -116,6 +116,11 @@ TEST_CASE("SetPrivilege fails for an unknown privilege", "[privilege]")
   CHECK_FALSE(IsPrivilegeEnabled(L"SeNoSuchPrivilege"));
 }
 
+TEST_CASE("IsProcessElevated matches the token elevation", "[privilege]")
+{
+  CHECK(IsProcessElevated() == IsElevated());
+}
+
 TEST_CASE("EnableBackupPrivilege succeeds only in an elevated process", "[privilege]")
 {
   const BackupPrivilegeScope scope;

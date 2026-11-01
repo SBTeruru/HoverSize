@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -37,6 +38,19 @@ inline std::wstring JoinPath(std::wstring_view dir, std::wstring_view name)
 inline bool SamePath(std::wstring_view a, std::wstring_view b)
 {
   return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
+
+// システムディレクトリ (通常は C:\Windows\System32) にある name のフルパス。取得できなければ空。
+// 名前だけで起動するとカレントディレクトリや PATH 上の同名の exe を拾うおそれがあるので、システムの exe はこれで起動する
+inline std::wstring SystemDirectoryPath(std::wstring_view name)
+{
+  std::array<wchar_t, MAX_PATH> buffer{};
+  const UINT length = GetSystemDirectoryW(buffer.data(), static_cast<UINT>(buffer.size()));
+  if (length == 0 || length >= buffer.size())
+  {
+    return {};
+  }
+  return JoinPath(std::wstring_view(buffer.data(), length), name);
 }
 
 // ネットワーク上のパスか (UNC パス、またはネットワークドライブに割り当てたドライブ文字)。

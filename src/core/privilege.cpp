@@ -85,6 +85,18 @@ bool IsPrivilegeEnabled(const wchar_t* name)
   return false;
 }
 
+bool IsProcessElevated()
+{
+  const UniqueHandle token = OpenOwnToken(TOKEN_QUERY);
+  if (!token)
+  {
+    return false;
+  }
+  TOKEN_ELEVATION elevation{};
+  DWORD size = 0;
+  return GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &size) && elevation.TokenIsElevated != 0;
+}
+
 bool EnableBackupPrivilege()
 {
   return SetPrivilege(SE_BACKUP_NAME, true);

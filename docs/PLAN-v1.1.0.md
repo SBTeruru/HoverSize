@@ -100,6 +100,10 @@ Program Files や Windows のシステム領域などのフォルダーも、打
 * [ ] 表示: `BuildLines` (overlay_style) で、走査中は「…」が付き、完了で外れる。
 * [ ] Debug (リーク検出)・ASan・Release (`/WX`) の 3 構成で全テストが通ることを確認する。
 
+### 5.5 セキュリティレビューの対応
+
+* [x] 管理者として実行中は、「設定ファイルを開く」で `.json` の関連付けを使わず、System32 の `notepad.exe` をフルパスで起動する (関連付けたアプリが昇格して動くのを防ぐ)
+
 ### 6. リリース作業
 
 * [x] `CMakeLists.txt` の `project(HoverSize VERSION 1.1.0 ...)`

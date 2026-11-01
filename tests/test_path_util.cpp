@@ -2,6 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <filesystem>
+
 using namespace hoversize::core;
 
 TEST_CASE("ToExtendedLengthPath converts to \\\\?\\ form", "[path_util]")
@@ -35,4 +38,14 @@ TEST_CASE("IsNetworkPath detects UNC paths", "[path_util]")
   // システムドライブはネットワークドライブではない
   CHECK_FALSE(IsNetworkPath(L"C:\\Windows"));
   CHECK_FALSE(IsNetworkPath(L"relative\\path"));
+}
+
+TEST_CASE("SystemDirectoryPath points into System32", "[path_util]")
+{
+  std::array<wchar_t, MAX_PATH> system{};
+  const UINT length = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
+  REQUIRE(length > 0);
+  const std::wstring notepad = SystemDirectoryPath(L"notepad.exe");
+  CHECK(notepad == std::wstring(system.data(), length) + L"\\notepad.exe");
+  CHECK(std::filesystem::exists(notepad));
 }

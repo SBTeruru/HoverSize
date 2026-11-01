@@ -49,6 +49,27 @@ ui::OverlayRenderer ToOverlayRenderer(core::RendererSetting renderer)
   return renderer == core::RendererSetting::kGdi ? ui::OverlayRenderer::kGdi : ui::OverlayRenderer::kAuto;
 }
 
+// System32 のメモ帳で file を開く。関連付けやシェルを経由せず、フルパスで直接起動する
+bool LaunchSystemNotepad(const std::filesystem::path& file)
+{
+  const std::wstring notepad = core::SystemDirectoryPath(L"notepad.exe");
+  if (notepad.empty())
+  {
+    return false;
+  }
+  std::wstring command_line = L"\"" + notepad + L"\" \"" + file.wstring() + L"\"";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(notepad.c_str(), command_line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+  {
+    return false;
+  }
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return true;
+}
+
 } // namespace
 
 App* App::instance_ = nullptr;
@@ -412,12 +433,18 @@ void App::OpenSettingsFile()
 {
   // 消されていたら既定値で作り直してから開く
   settings_ = core::LoadOrCreateSettings(settings_path_);
+  // 管理者として実行中は、.json の関連付け (HKCU にあり、同じユーザーの権限で書き換えられる) で開くと、
+  // 関連付けられたアプリまで管理者権限で起動してしまう。System32 のメモ帳だけを使う
+  if (core::IsProcessElevated())
+  {
+    LaunchSystemNotepad(settings_path_);
+    return;
+  }
   // 既定のアプリ (.json の関連付け) で開き、関連付けが無ければメモ帳で開く
   const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", settings_path_.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
   if (result <= 32)
   {
-    const std::wstring arguments = L"\"" + settings_path_.wstring() + L"\"";
-    ShellExecuteW(hwnd_, L"open", L"notepad.exe", arguments.c_str(), nullptr, SW_SHOWNORMAL);
+    LaunchSystemNotepad(settings_path_);
   }
 }
 
