@@ -32,6 +32,10 @@ struct CacheKeyHash
 // FileID を取得できないファイルシステムでは nullopt (その場合はキャッシュしない)
 std::optional<CacheKey> QueryCacheKey(const std::wstring& path);
 
+// キャッシュしてよい結果か。最後まで走査した結果 (is_complete) と、制限時間で打ち切った概算 (timed_out) だけをキャッシュする。
+// 停止要求 (ホバーを外した等) で中断した途中の結果はキャッシュしない (次のホバーで最初から走査し直す)
+[[nodiscard]] bool IsCacheable(const ScanResult& stats) noexcept;
+
 struct FolderNode
 {
   ScanResult stats;
@@ -50,8 +54,9 @@ public:
   // ポインターは、次にキャッシュを変更する操作 (Find・Store・Invalidate・InvalidateVolume・PurgeExpired) までしか有効でない。
   // それより長く使う場合は呼び出し側でコピーする
   [[nodiscard]] const ScanResult* Find(const CacheKey& key);
-  void Store(const CacheKey& key, const ScanResult& stats);
-  void Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl);
+  // IsCacheable() でない結果は保存せず false を返す
+  bool Store(const CacheKey& key, const ScanResult& stats);
+  bool Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl);
 
   // 変更のあったフォルダーのエントリを消す (無ければ何もしない)
   void Invalidate(const CacheKey& key);

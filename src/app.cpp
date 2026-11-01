@@ -1,6 +1,7 @@
 #include "app.hpp"
 
 #include "core/path_util.hpp"
+#include "core/privilege.hpp"
 #include "core/startup.hpp"
 #include "resource.h"
 #include "version.h"
@@ -322,9 +323,10 @@ void App::OnScanUpdate(uint32_t job_id)
   if (scan_->IsFinished())
   {
     scanning_ = false;
-    // 制限時間で打ち切った概算の結果もキャッシュする (大きなフォルダーにホバーするたびに走査し直さないため)。
+    // 最後まで走査した結果を確定値としてキャッシュする。制限時間 (scan_timeout_ms > 0) で打ち切った概算もキャッシュする
+    // (大きなフォルダーにホバーするたびに走査し直さないため)。中断した途中の結果は Store が受け付けない。
     // 走査中に中身が変わった結果は古いのでキャッシュしない (表示はする。次のホバーで走査し直す)
-    if (!scan_->IsCancelled() && !scan_stale_ && target_ && target_->cache_key)
+    if (!scan_stale_ && target_ && target_->cache_key)
     {
       cache_.Store(*target_->cache_key, stats_, CacheTtlFor(target_->cache_key->volume_serial));
     }
@@ -388,11 +390,13 @@ void App::OnTrayIcon(LPARAM lparam)
 
 void App::ShowAbout()
 {
+  const wchar_t* backup = core::IsPrivilegeEnabled(SE_BACKUP_NAME) ? L"有効" : L"無効 (管理者として実行すると有効になります)";
   const std::wstring text = std::format(L"HoverSize {}\n\n"
                                         L"エクスプローラーでフォルダーやファイルにカーソルを合わせると、サイズなどをツールチップで表示します。\n\n"
-                                        L"設定ファイル: {}\n\n"
+                                        L"設定ファイル: {}\n"
+                                        L"システム領域の完全走査: {}\n\n"
                                         L"Copyright (c) 2026 SBTeruru\nMIT License",
-    HOVERSIZE_VERSION_WSTRING, settings_path_.empty() ? L"(なし)" : settings_path_.wstring());
+    HOVERSIZE_VERSION_WSTRING, settings_path_.empty() ? L"(なし)" : settings_path_.wstring(), backup);
   MSGBOXPARAMSW params{};
   params.cbSize = sizeof(params);
   params.hwndOwner = hwnd_;
@@ -569,6 +573,7 @@ ui::OverlayContent App::BuildContent() const
   content.file = target_ ? target_->file : std::nullopt;
   content.stats = stats_;
   content.scanning = scanning_;
+  content.scan_elapsed_ms = scanning_ ? GetTickCount64() - scan_start_tick_ : 0;
   return content;
 }
 

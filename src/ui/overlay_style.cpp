@@ -174,8 +174,8 @@ std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
   }
 
   const core::ScanResult& stats = content.stats;
-  // 制限時間で打ち切った概算の値には「+」を付ける (実際はこれ以上ある)
-  const wchar_t* more = stats.timed_out ? L"+" : L"";
+  // 走査中の値には「…」(まだ増える)、制限時間で打ち切った概算の値には「+」(実際はこれ以上ある) を付ける
+  const wchar_t* more = content.scanning ? L"…" : stats.timed_out ? L"+" : L"";
   lines.push_back({ std::format(L"サイズ: {}{} (ディスク上 {}{})", FormatSize(stats.total_bytes), more, FormatSize(stats.allocated_bytes), more), LineStyle::kBody });
   if (!stats.child_folder_names.empty())
   {
@@ -184,7 +184,7 @@ std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
   lines.push_back({ std::format(L"ファイル {}{}  /  フォルダー {}{}", FormatThousands(stats.file_count), more, FormatThousands(stats.folder_count), more), LineStyle::kSub });
   if (content.scanning)
   {
-    lines.push_back({ L"走査中…", LineStyle::kSub });
+    lines.push_back({ std::format(L"走査中… {:.1f} 秒", static_cast<double>(content.scan_elapsed_ms) / 1000.0), LineStyle::kSub });
     return lines;
   }
   if (stats.timed_out)

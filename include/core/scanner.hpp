@@ -25,6 +25,7 @@ struct ScanResult
   bool has_more_child_folders = false; // 直下の子フォルダーが kMaxChildFolderNames 個より多い
   bool is_partial = false; // アクセスできない項目があり、実際より少ない可能性がある
   bool timed_out = false; // 走査が制限時間を超えたので打ち切った (件数・サイズは途中までの概算)
+  bool is_complete = false; // 全サブツリーを最後まで走査した (停止要求・制限時間・プールの破棄で止まったら false)
 };
 
 struct ScanOptions

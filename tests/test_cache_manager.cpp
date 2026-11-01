@@ -29,6 +29,7 @@ ScanResult MakeStats(uint64_t bytes)
   stats.file_count = 3;
   stats.folder_count = 1;
   stats.child_folder_names = { L"child" };
+  stats.is_complete = true;
   return stats;
 }
 
@@ -46,6 +47,39 @@ TEST_CASE("CacheManager returns stored results", "[cache]")
   CHECK(found.allocated_bytes == 200);
   CHECK(found.child_folder_names == std::vector<std::wstring>{ L"child" });
   CHECK(cache.Find(MakeKey(2)) == nullptr);
+}
+
+TEST_CASE("CacheManager stores complete and timed-out results but not interrupted ones", "[cache]")
+{
+  CacheManager cache(4, std::chrono::seconds(60));
+
+  ScanResult interrupted = MakeStats(100);
+  interrupted.is_complete = false;
+  CHECK_FALSE(IsCacheable(interrupted));
+  CHECK_FALSE(cache.Store(MakeKey(1), interrupted));
+  CHECK(cache.Find(MakeKey(1)) == nullptr);
+  CHECK(cache.size() == 0);
+
+  // 制限時間で打ち切った概算はキャッシュする
+  ScanResult timed_out = MakeStats(200);
+  timed_out.is_complete = false;
+  timed_out.timed_out = true;
+  CHECK(cache.Store(MakeKey(2), timed_out));
+  CHECK(cache.Find(MakeKey(2)) != nullptr);
+
+  CHECK(cache.Store(MakeKey(3), MakeStats(300)));
+  CHECK(cache.Find(MakeKey(3)) != nullptr);
+}
+
+TEST_CASE("CacheManager keeps the previous entry when an interrupted result is stored", "[cache]")
+{
+  CacheManager cache(4, std::chrono::seconds(60));
+  REQUIRE(cache.Store(MakeKey(1), MakeStats(100)));
+  ScanResult interrupted = MakeStats(5);
+  interrupted.is_complete = false;
+  CHECK_FALSE(cache.Store(MakeKey(1), interrupted));
+  const auto result = cache.Find(MakeKey(1));
+  CHECK(hoversize::testing::Unwrap(result).total_bytes == 100);
 }
 
 TEST_CASE("CacheManager overwrites an existing entry", "[cache]")

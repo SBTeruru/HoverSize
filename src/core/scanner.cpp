@@ -735,12 +735,15 @@ void ScanJob::Wait() const noexcept
 ScanResult ScanJob::Snapshot() const
 {
   ScanResult result;
+  // 完了を先に読む (完了後の集計値は増えないので、完了と読めたら以下は確定値)
+  const bool finished = state_->finished.load(std::memory_order_acquire);
   result.total_bytes = state_->total_bytes.load(std::memory_order_relaxed);
   result.allocated_bytes = state_->allocated_bytes.load(std::memory_order_relaxed);
   result.file_count = state_->file_count.load(std::memory_order_relaxed);
   result.folder_count = state_->folder_count.load(std::memory_order_relaxed);
   result.is_partial = state_->partial.load(std::memory_order_relaxed);
   result.timed_out = state_->timed_out.load(std::memory_order_acquire);
+  result.is_complete = finished && !state_->cancelled.load(std::memory_order_acquire) && !result.timed_out;
   if (state_->child_folders_ready.load(std::memory_order_acquire))
   {
     result.child_folder_names = state_->child_folder_names;

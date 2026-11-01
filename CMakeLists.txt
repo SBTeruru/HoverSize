@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(HoverSize VERSION 1.0.0 LANGUAGES CXX RC)
+project(HoverSize VERSION 1.1.0 LANGUAGES CXX RC)
 
 if(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "HoverSize は現在 MSVC (cl.exe) のみ対応しています")
@@ -93,6 +93,7 @@ add_library(hoversize_core STATIC
   src/core/hover_surface.cpp
   src/core/nt_api.cpp
   src/core/path_fetcher.cpp
+  src/core/privilege.cpp
   src/core/scanner.cpp
   src/core/settings.cpp
   src/core/startup.cpp

@@ -22,7 +22,7 @@ namespace hoversize
 // パス取得と走査はそれぞれのワーカースレッドに任せる。
 //
 //   マウス移動 ─► 静止 (debounce_ms) ─► PathFetcher (UIA + COM) ─► CacheManager ─┬─ Hit ─► Overlay
-//                                                                                 └─ Miss ─► ScanJob (scan_timeout_ms) ─► Overlay
+//                                                                                 └─ Miss ─► ScanJob (100ms ごとに経過を表示) ─► Overlay
 //   UsnMonitor (USN ジャーナル) ─► 変更のあったフォルダーとその祖先のキャッシュを無効化 (次のホバーで走査し直す)
 //   SettingsWatcher ─► config.json の変更を読み直す
 class App

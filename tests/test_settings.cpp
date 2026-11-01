@@ -57,6 +57,15 @@ TEST_CASE("ParseSettings uses defaults for missing, mistyped and out-of-range ke
   CHECK(Unwrap(result) == Settings{});
 }
 
+TEST_CASE("The default settings scan without a timeout", "[settings]")
+{
+  const Settings settings;
+  CHECK(settings.scan_timeout_ms == 0);
+  CHECK(settings.scan_timeout().count() == 0);
+  // キーが無いファイルも既定 (無制限) になる
+  CHECK(Unwrap(ParseSettings("{}")).scan_timeout_ms == 0);
+}
+
 TEST_CASE("ParseSettings rejects broken JSON", "[settings]")
 {
   CHECK_FALSE(ParseSettings("{ \"debounce_ms\": ").has_value());

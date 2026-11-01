@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "core/privilege.hpp"
 
 #include <optional>
 #include <string_view>
@@ -34,6 +35,10 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR comm
     }
     return 0;
   }
+
+  // 管理者として実行されたときだけ有効になる (普通に起動したときは失敗するが、そのまま動く)。
+  // 有効なら、システム領域など ACL で読めないフォルダーも走査できる
+  hoversize::core::EnableBackupPrivilege();
 
   int exit_code = 0;
   {

@@ -44,6 +44,11 @@ std::optional<CacheKey> QueryCacheKey(const std::wstring& path)
   return key;
 }
 
+bool IsCacheable(const ScanResult& stats) noexcept
+{
+  return stats.is_complete || stats.timed_out;
+}
+
 CacheManager::CacheManager(size_t capacity, std::chrono::milliseconds default_ttl)
   : capacity_(capacity)
   , default_ttl_ms_(static_cast<uint64_t>(default_ttl.count()))
@@ -71,19 +76,23 @@ const ScanResult* CacheManager::Find(const CacheKey& key)
   return &entry->node.stats;
 }
 
-void CacheManager::Store(const CacheKey& key, const ScanResult& stats)
+bool CacheManager::Store(const CacheKey& key, const ScanResult& stats)
 {
-  Store(key, stats, std::chrono::milliseconds(default_ttl_ms_));
+  return Store(key, stats, std::chrono::milliseconds(default_ttl_ms_));
 }
 
-void CacheManager::Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl)
+bool CacheManager::Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl)
 {
+  if (!IsCacheable(stats))
+  {
+    return false;
+  }
   const FolderNode node{ stats, GetTickCount64() + static_cast<uint64_t>(ttl.count()) };
   if (const auto found = index_.find(key); found != index_.end())
   {
     found->second->node = node;
     lru_.splice(lru_.begin(), lru_, found->second);
-    return;
+    return true;
   }
 
   lru_.push_front(Entry{ key, node });
@@ -93,6 +102,7 @@ void CacheManager::Store(const CacheKey& key, const ScanResult& stats, std::chro
     index_.erase(lru_.back().key);
     lru_.pop_back();
   }
+  return true;
 }
 
 template <typename Predicate>

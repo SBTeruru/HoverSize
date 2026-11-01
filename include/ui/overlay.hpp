@@ -19,6 +19,7 @@ struct OverlayContent
   std::optional<core::FileInfo> file; // ファイルなら設定する (以下のフォルダー用の値は使わない)
   core::ScanResult stats;
   bool scanning = false;
+  uint64_t scan_elapsed_ms = 0; // 走査を始めてからの時間 (走査中のみ)
 };
 
 // クリックを透過する枠なしツールチップ。内容が変わったときだけ描画する

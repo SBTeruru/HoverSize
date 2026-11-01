@@ -1,5 +1,7 @@
 #include "core/scanner.hpp"
 
+#include "core/cache_manager.hpp"
+
 #include "file_tree.hpp"
 #include "nt_api.hpp"
 
@@ -61,6 +63,7 @@ TEST_CASE("ScanJob totals files, folders and sizes recursively", "[scanner]")
   // どのファイルも MFT に収まらない大きさなので、割り当てサイズは論理サイズ以上になる
   CHECK(result.allocated_bytes >= result.total_bytes);
   CHECK_FALSE(result.is_partial);
+  CHECK(result.is_complete);
 }
 
 TEST_CASE("ScanJob handles an empty folder", "[scanner]")
@@ -221,6 +224,7 @@ TEST_CASE("ScanJob returns a partial result when the timeout expires", "[scanner
   // 打ち切りは中断ではない (概算の結果としてキャッシュしてよい)
   CHECK_FALSE(job.IsCancelled());
   CHECK(result.timed_out);
+  CHECK_FALSE(result.is_complete);
   CHECK(result.file_count < 10'000);
 }
 
@@ -236,6 +240,7 @@ TEST_CASE("ScanJob completes normally within the timeout", "[scanner][timeout]")
   const ScanResult result = job.Snapshot();
   CHECK_FALSE(result.timed_out);
   CHECK_FALSE(job.IsCancelled());
+  CHECK(result.is_complete);
   CHECK(result.file_count == 10'000);
 }
 
@@ -245,10 +250,30 @@ TEST_CASE("ScanJob without a timeout never times out", "[scanner][timeout]")
   CreateSizedFile(temp.path() / L"a.bin", 1);
   const ScanResult result = ScanAndWait(temp.path());
   CHECK_FALSE(result.timed_out);
+  CHECK(result.is_complete);
+}
+
+TEST_CASE("ScanJob without a timeout scans a large tree to the end", "[scanner][timeout]")
+{
+  // 1 スレッドで、1 ms の制限時間なら打ち切られる大きさのツリーを、制限時間 0 (既定) で最後まで走査する
+  const auto root = hoversize::testing::EnsureBenchTree(10'000);
+  ScanOptions options;
+  options.max_workers = 1;
+  REQUIRE(options.timeout.count() == 0);
+
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, root.wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  const ScanResult result = job.Snapshot();
+  CHECK(result.is_complete);
+  CHECK_FALSE(result.timed_out);
+  CHECK_FALSE(job.IsCancelled());
+  CHECK(result.file_count == 10'000);
 }
 
 // 応答しないネットワークドライブの代わりに、子ディレクトリを開く NtOpenFile を、
-// 何も書き込まれないパイプの読み取り (CancelSynchronousIo で取り消すまで返らない同期 I/O) に差し替える
+// 何も書き込まれないパイプの読み取り (CancelSynchronousIo で取り消すまで返らない同期 I/O) に差し替える。
+// Release() でパイプに書き込むと、読み取りが返って本来の NtOpenFile で開く (走査中の状態を作るため)
 class HangingOpenFile
 {
 public:
@@ -257,6 +282,7 @@ public:
     CreatePipe(&read_, &write_, nullptr, 0);
     entered_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     instance_ = this;
+    real_open_file_ = nt::GetApi().open_file;
     api_.open_file = &OpenFile;
     api_.query_directory_file_ex = nt::GetApi().query_directory_file_ex;
     nt::SetApiForTesting(&api_);
@@ -280,13 +306,25 @@ public:
     return WaitForSingleObject(entered_, 5000) == WAIT_OBJECT_0;
   }
 
+  // 止めている NtOpenFile を 1 回分進める
+  void Release() const
+  {
+    const char byte = 1;
+    DWORD written = 0;
+    WriteFile(write_, &byte, 1, &written, nullptr);
+  }
+
 private:
-  static NTSTATUS NTAPI OpenFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, ULONG, ULONG)
+  static NTSTATUS NTAPI OpenFile(PHANDLE handle, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes, PIO_STATUS_BLOCK io, ULONG share, ULONG options)
   {
     SetEvent(instance_->entered_);
     char byte = 0;
     DWORD read = 0;
-    ReadFile(instance_->read_, &byte, 1, &read, nullptr); // 取り消されるまで返らない
+    // Release() されるか、取り消されるまで返らない
+    if (ReadFile(instance_->read_, &byte, 1, &read, nullptr) && read == 1)
+    {
+      return instance_->real_open_file_(handle, access, attributes, io, share, options);
+    }
     return kStatusCancelled;
   }
 
@@ -296,6 +334,7 @@ private:
   HANDLE read_ = nullptr;
   HANDLE write_ = nullptr;
   HANDLE entered_ = nullptr;
+  nt::NtOpenFileFn real_open_file_ = nullptr;
   nt::Api api_;
 };
 
@@ -340,6 +379,65 @@ TEST_CASE("A stop request cancels an I/O call that does not return", "[scanner][
   CHECK(std::chrono::steady_clock::now() - start < kCancelDeadline);
   CHECK(job.IsCancelled());
   CHECK_FALSE(job.Snapshot().is_partial);
+  CHECK_FALSE(job.Snapshot().is_complete);
+}
+
+TEST_CASE("ScanJob moves from scanning to complete when the whole tree is scanned", "[scanner][streaming]")
+{
+  TempDir temp;
+  CreateSizedFile(temp.path() / L"a.bin", 10);
+  std::filesystem::create_directory(temp.path() / L"sub");
+  CreateSizedFile(temp.path() / L"sub" / L"b.bin", 20);
+  HangingOpenFile hang;
+
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0);
+  REQUIRE(hang.WaitEntered());
+
+  // 走査中: 子フォルダーを開く途中で止めている
+  const ScanResult scanning = job.Snapshot();
+  CHECK_FALSE(job.IsFinished());
+  CHECK_FALSE(scanning.is_complete);
+  CHECK(scanning.file_count <= 1);
+  CHECK_FALSE(IsCacheable(scanning));
+
+  // 完了: 止めていた I/O を進めると、サブツリーまで集計して確定する
+  hang.Release();
+  job.Wait();
+  const ScanResult complete = job.Snapshot();
+  CHECK(job.IsFinished());
+  CHECK_FALSE(job.IsCancelled());
+  CHECK(complete.is_complete);
+  CHECK_FALSE(complete.timed_out);
+  CHECK_FALSE(complete.is_partial);
+  CHECK(complete.file_count == 2);
+  CHECK(complete.total_bytes == 30);
+  CHECK(IsCacheable(complete));
+}
+
+TEST_CASE("An interrupted scan is discarded instead of cached", "[scanner][streaming]")
+{
+  TempDir temp;
+  CreateSizedFile(temp.path() / L"a.bin", 10);
+  std::filesystem::create_directory(temp.path() / L"sub");
+  HangingOpenFile hang;
+
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0);
+  REQUIRE(hang.WaitEntered());
+  // ホバーを外したとき (ScanJob の破棄) と同じ停止要求
+  job.RequestStop();
+  job.Wait();
+  const ScanResult result = job.Snapshot();
+  CHECK(job.IsCancelled());
+  CHECK_FALSE(result.is_complete);
+  CHECK_FALSE(result.timed_out);
+
+  const auto key = QueryCacheKey(temp.path().wstring());
+  REQUIRE(key);
+  CacheManager cache(4, std::chrono::seconds(60));
+  CHECK_FALSE(cache.Store(*key, result));
+  CHECK(cache.Find(*key) == nullptr);
 }
 
 TEST_CASE("Destroying the pool cancels an I/O call that does not return", "[scanner][timeout]")
