@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(HoverSize VERSION 1.1.0 LANGUAGES CXX RC)
+project(HoverSize VERSION 1.2.0 LANGUAGES CXX RC)
 
 if(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "HoverSize は現在 MSVC (cl.exe) のみ対応しています")
@@ -129,10 +129,11 @@ add_executable(HoverSize WIN32
 # バージョン番号は project(VERSION) から生成する (C++ のバージョン表示と .rc の VERSIONINFO で共有する)
 configure_file(res/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h @ONLY)
 target_include_directories(HoverSize PRIVATE res ${CMAKE_CURRENT_BINARY_DIR}/generated)
-# .rc は UTF-8 で書いている。リソースコンパイラは .rc が参照するアイコンの変更を検知しないので、依存関係を明示する
+# .rc は UTF-8 で書いている。リソースコンパイラは .rc が参照するアイコンやヘッダーの変更を検知しないので、依存関係を明示する
+# (version.h を書かないと、バージョンを上げても exe の VERSIONINFO が古いままになる)
 set_source_files_properties(res/HoverSize.rc PROPERTIES
   COMPILE_OPTIONS "/c65001"
-  OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/res/HoverSize.ico
+  OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/HoverSize.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/resource.h;${CMAKE_CURRENT_BINARY_DIR}/generated/version.h"
 )
 
 target_link_libraries(HoverSize PRIVATE
