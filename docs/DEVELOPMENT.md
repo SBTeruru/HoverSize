@@ -73,3 +73,27 @@ vtune -report hotspots -r vtune-result -source-object "function=hoversize::core:
 | Debug (leak check) | メモリリーク (CRT デバッグヒープ) |
 | Debug + ASan | 範囲外アクセス・解放後の使用など (AddressSanitizer) |
 | Release | 最適化した構成での動作。`HoverSize.exe` と `HoverSize.pdb` を成果物 (Artifacts) としてダウンロードできます |
+
+## リリース
+
+[.github/workflows/release.yml](../.github/workflows/release.yml) で、バージョンのタグを push すると Release 構成でビルド・テストし、[GitHub Releases](https://github.com/SBTeruru/HoverSize/releases) に次のファイルを載せます。
+
+| ファイル | 中身 |
+| :--- | :--- |
+| `HoverSize-<バージョン>-x64.zip` | `HoverSize.exe`・`README.md`・`LICENSE` |
+| `HoverSize-<バージョン>-x64-pdb.zip` | `HoverSize.pdb` (クラッシュの解析・プロファイラー用) |
+| `SHA256SUMS.txt` | 上の 2 つの SHA-256 |
+
+手順:
+
+1. `CMakeLists.txt` の `project(HoverSize VERSION x.y.z ...)` を上げてコミットする (仕様書の対象バージョンも合わせる)。
+2. `main` に push し、CI が通ることを確かめる。
+3. タグを付けて push する: `git tag v1.2.0` → `git push origin v1.2.0`。
+
+* タグと `project(VERSION)` が一致しないとワークフローは失敗する (exe のバージョン情報と配布ファイル名を食い違わせないため)。
+* リリースの本文はコミットとプルリクエストから自動で作る (`gh release create --generate-notes`)。リリースの画面から後で書き直せる。
+* 配布する exe について:
+  * **x64 版だけ**: ARM 版の Windows 11 でもエミュレーションで動く。ARM64 版は、手元に実機が無く動作を確かめられないので作らない。
+  * **命令セットは既定 (SSE2) のまま**: `/arch:AVX2` などを付けると、対応しない CPU (2013 年より前の CPU や、一部の Pentium / Celeron / Atom) で起動直後に落ちる。走査の時間はほとんどがカーネル内の列挙で、SIMD で速くなる処理も無い。
+  * **ランタイムは静的リンク** (`/MT`): Visual C++ 再頒布可能パッケージの無い PC でも動く。
+  * **コード署名はしていない**: 初回起動時に SmartScreen の警告が出ることがある (README に回避方法を記載)。

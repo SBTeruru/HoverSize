@@ -206,6 +206,8 @@ Windows エクスプローラー上でフォルダーにカーソルを合わせ
 
 * `res/HoverSize.rc` でアプリアイコン (`res/HoverSize.ico`) と VERSIONINFO (ファイルバージョン・著作権・説明) を埋め込む。
 * バージョン番号は CMake の `project(VERSION)` だけで管理し、`version.h` を生成して .rc と「HoverSize について」で共有する (現在 1.2.0.0)。
+* C/C++ ランタイムは exe に静的リンクする (`/MT`、v1.2.0 から)。DLL 版 (`/MD`) では `MSVCP140.dll` などに依存し、Visual C++ 再頒布可能パッケージが無い・古い PC で起動できなかった。exe は約 230 KB 増える (Release で 899 KB → 1.13 MB) が、待機中のプライベートメモリは変わらない (実測 4.93 MB → 4.85 MB)。
+* 配布は x64 版のみ・命令セットは既定 (SSE2) のまま (理由は [DEVELOPMENT.md](DEVELOPMENT.md#リリース))。
 
 ---
 
@@ -516,7 +518,9 @@ HoverSize/
 ├── LICENSE
 ├── README.md
 ├── .github/
-│   └── workflows/ci.yml          # Windows (MSVC) で Debug (リーク検出) / Debug + ASan / Release をビルドしてテスト (警告はエラー)
+│   └── workflows/
+│       ├── ci.yml                # Windows (MSVC) で Debug (リーク検出) / Debug + ASan / Release をビルドしてテスト (警告はエラー)
+│       └── release.yml           # バージョンのタグの push で、Release 構成の zip を GitHub Releases に載せる
 ├── docs/
 │   ├── DEVELOPMENT.md            # ビルド・テスト・ベンチマーク・ASan・プロファイリング・CI
 │   ├── PLAN-v1.1.0.md            # v1.1.0 (ストリーミング走査) の開発計画

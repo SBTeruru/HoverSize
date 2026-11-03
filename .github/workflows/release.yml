@@ -1,0 +1,93 @@
+# HoverSize のリリース: バージョンのタグ (例: v1.2.0) を push すると、Release 構成でビルドしてテストし、
+# GitHub Releases に zip を載せる (サインインなしでダウンロードできる)。
+#
+#   * HoverSize-<バージョン>-x64.zip     : HoverSize.exe・README.md・LICENSE (配布用)
+#   * HoverSize-<バージョン>-x64-pdb.zip : HoverSize.pdb (クラッシュの解析・プロファイラー用)
+#   * SHA256SUMS.txt                     : 上の 2 つのハッシュ
+#
+# 配布するのは x64 版だけ (ARM 版の Windows 11 でもエミュレーションで動く)。
+# 命令セットは既定 (SSE2) のまま。/arch:AVX2 などを付けると、対応しない CPU で起動直後に落ちる。
+# ランタイムは exe に静的リンクしているので (CMakeLists.txt)、Visual C++ 再頒布可能パッケージは不要。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # リリースの作成とファイルの添付
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # MSVC の環境は Visual Studio 付属の DevShell で読み込む (ci.yml と同じ)。
+      # 環境変数はステップをまたいで残らないので、構成・ビルド・テストを 1 つのステップで行う
+      - name: Configure, build and test
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+
+          cmake -G Ninja -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DHOVERSIZE_BUILD_TESTS=ON `
+            -DHOVERSIZE_WARNINGS_AS_ERRORS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --build build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # タグと CMakeLists.txt の project(VERSION) が違うと、exe のバージョン情報と配布ファイル名が食い違うので止める
+      - name: Check the version
+        id: version
+        shell: pwsh
+        run: |
+          $header = Get-Content build/generated/version.h -Raw
+          if ($header -notmatch 'HOVERSIZE_VERSION_WSTRING L"([0-9.]+)"') { throw "version.h に HOVERSIZE_VERSION_WSTRING がありません" }
+          $version = $Matches[1]
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") { throw "タグ $tag が project(VERSION) の v$version と一致しません" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force dist/app | Out-Null
+          Copy-Item build/HoverSize.exe, README.md, LICENSE dist/app/
+          Compress-Archive -Path dist/app/* -DestinationPath "dist/HoverSize-$version-x64.zip"
+          Compress-Archive -Path build/HoverSize.pdb -DestinationPath "dist/HoverSize-$version-x64-pdb.zip"
+          Get-ChildItem dist -Filter *.zip | ForEach-Object {
+            "{0} *{1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+
+      # 本文はコミットとプルリクエストから自動で作る (リリースの画面から後で書き直せる)
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          gh release create "${{ github.ref_name }}" `
+            "dist/HoverSize-$version-x64.zip" `
+            "dist/HoverSize-$version-x64-pdb.zip" `
+            dist/SHA256SUMS.txt `
+            --title "HoverSize $version" `
+            --generate-notes `
+            --verify-tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -56,7 +56,12 @@ NVMe SSD・ファイルシステムキャッシュがウォームな状態での
 
 ### 入手
 
-[GitHub Actions](https://github.com/SBTeruru/HoverSize/actions/workflows/ci.yml) の最新の実行結果から、Release 構成の成果物 (Artifacts) に含まれる `HoverSize.exe` をダウンロードします (GitHub へのサインインが必要です)。
+[Releases](https://github.com/SBTeruru/HoverSize/releases/latest) から `HoverSize-<バージョン>-x64.zip` をダウンロードして、好きな場所に展開します。インストールは不要で、Visual C++ ランタイムなどを別に入れる必要もありません。ARM 版の Windows 11 でも、x64 版がそのまま動きます。
+
+> [!NOTE]
+> HoverSize の exe にはコード署名をしていないので、初めて起動するときに「Windows によって PC が保護されました」と表示されることがあります。「詳細情報」→「実行」で起動できます。ダウンロードしたファイルが壊れていないかは、同じリリースの `SHA256SUMS.txt` と見比べて確かめられます。
+
+開発中の最新版は、[GitHub Actions](https://github.com/SBTeruru/HoverSize/actions/workflows/ci.yml) の実行結果の成果物 (Artifacts) からも入手できます (GitHub へのサインインが必要です)。
 
 ソースからビルドする場合は、Visual Studio 2022 / 2026 (C++ によるデスクトップ開発)・CMake 3.25+・Ninja を用意し、「x64 Native Tools Command Prompt」から次を実行します。
 
