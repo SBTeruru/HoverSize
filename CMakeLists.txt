@@ -29,6 +29,12 @@ add_link_options(
   $<$<CONFIG:Release>:/PDBALTPATH:%_PDB%>
 )
 
+# C/C++ ランタイムを exe に静的リンクする (/MT、Debug は /MTd)。DLL 版 (/MD) だと MSVCP140.dll などの
+# Visual C++ 再頒布可能パッケージが入っていない・古い PC で起動できない。exe は約 230 KB 増えるが、
+# 待機中のプライベートメモリは変わらなかった (実測 4.93 MB → 4.85 MB)。
+# ランタイムはオブジェクト間で揃っていないとリンクエラー (LNK2038) になるので、FetchContent より前に全ターゲットへ設定する
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(HOVERSIZE_ENABLE_ASAN)
   # STL のアノテーション (annotate_vector 等) はオブジェクト間で揃っていないとリンクエラー (LNK2038) になるので、
   # 外部ライブラリを含むすべてのターゲットを ASan でビルドする。FetchContent より前に設定する。
