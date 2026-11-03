@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace hoversize::core
 {
@@ -25,7 +26,15 @@ struct FileInfo
 std::optional<FileInfo> QueryFileInfo(const std::wstring& path);
 
 // 拡張子を非表示にしているエクスプローラーの表示名 (例: 「note」) から、folder 内の実際のファイル (例: 「note.txt」) を探す。
-// 「表示名 + 拡張子 1 つ」に当たるファイルがちょうど 1 つのときだけ返す (0 個・複数なら nullopt)
-std::optional<std::wstring> FindFileByStem(const std::wstring& folder, const std::wstring& stem);
+// 「表示名 + 拡張子 1 つ」に当たるファイルをすべて返す (フォルダーは含めない)
+std::vector<std::wstring> FindFilesByStem(const std::wstring& folder, const std::wstring& stem);
+
+// エクスプローラーの「種類」列と同じ種類名 (例: 「ファイル フォルダー」「ショートカット」)。
+// ファイルの中身は読まない (属性と拡張子から引く)。取得できなければ空
+std::wstring ShellTypeName(const std::wstring& path);
+
+// エクスプローラーに表示される名前 (拡張子の表示設定・常に拡張子を隠す種類 (.lnk 等)・desktop.ini による名前を反映する)。
+// 取得できなければ空
+std::wstring ShellDisplayName(const std::wstring& path);
 
 } // namespace hoversize::core

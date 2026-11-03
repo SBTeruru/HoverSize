@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 
 namespace hoversize::core
 {
@@ -81,24 +82,129 @@ std::optional<std::wstring> ParseAddressBarText(std::wstring_view text)
   return std::wstring(path);
 }
 
-std::optional<std::wstring> ResolveInFolders(const std::vector<std::wstring>& folders, const std::wstring& display_name)
+std::vector<std::wstring> FindCandidates(const std::vector<std::wstring>& folders, const std::wstring& display_name)
 {
   for (const std::wstring& folder : folders)
   {
-    std::wstring candidate = JoinPath(folder, display_name);
-    if (GetFileAttributesW(ToExtendedLengthPath(candidate).c_str()) != INVALID_FILE_ATTRIBUTES)
+    std::vector<std::wstring> candidates;
+    std::wstring exact = JoinPath(folder, display_name);
+    if (GetFileAttributesW(ToExtendedLengthPath(exact).c_str()) != INVALID_FILE_ATTRIBUTES)
     {
-      return candidate;
+      candidates.push_back(std::move(exact));
+    }
+    std::vector<std::wstring> files = FindFilesByStem(folder, display_name);
+    candidates.insert(candidates.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+    if (!candidates.empty())
+    {
+      return candidates;
     }
   }
-  for (const std::wstring& folder : folders)
+  return {};
+}
+
+std::optional<std::wstring> PickCandidate(std::span<const std::wstring> candidates, const std::wstring& display_name, const std::optional<std::wstring>& type_name)
+{
+  if (candidates.size() == 1)
   {
-    if (auto file = FindFileByStem(folder, display_name))
+    return candidates.front();
+  }
+
+  // 拡張子を表示する設定なら「note.txt」は note.txt だけに当たり、note.txt.bak (表示名「note.txt.bak」) は外れる
+  std::vector<std::wstring> shown;
+  for (const std::wstring& candidate : candidates)
+  {
+    if (ShellDisplayName(candidate) == display_name)
     {
-      return file;
+      shown.push_back(candidate);
     }
   }
-  return std::nullopt;
+  if (shown.size() == 1)
+  {
+    return shown.front();
+  }
+  // 表示名を取れなかった場合も、すべての候補から種類で選ぶ
+  const std::span<const std::wstring> remaining = shown.empty() ? candidates : std::span<const std::wstring>(shown);
+  if (remaining.size() < 2 || !type_name)
+  {
+    return std::nullopt;
+  }
+
+  std::optional<std::wstring> found;
+  for (const std::wstring& candidate : remaining)
+  {
+    if (ShellTypeName(candidate) == *type_name)
+    {
+      if (found)
+      {
+        return std::nullopt;
+      }
+      found = candidate;
+    }
+  }
+  return found;
+}
+
+std::optional<int> ParseViewIndex(std::wstring_view automation_id)
+{
+  // 先頭の 0 は付かない。int に収まる桁数まで
+  if (automation_id.empty() || automation_id.size() > 9 || !std::ranges::all_of(automation_id, [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
+  {
+    return std::nullopt;
+  }
+  int index = 0;
+  for (const wchar_t c : automation_id)
+  {
+    index = index * 10 + (c - L'0');
+  }
+  return index;
+}
+
+std::optional<int> ParseItemStatusIndex(std::wstring_view item_status, int item_count)
+{
+  std::vector<int> numbers;
+  for (size_t i = 0; i < item_status.size();)
+  {
+    if (item_status[i] < L'0' || item_status[i] > L'9')
+    {
+      ++i;
+      continue;
+    }
+    const size_t begin = i;
+    while (i < item_status.size() && item_status[i] >= L'0' && item_status[i] <= L'9')
+    {
+      ++i;
+    }
+    auto number = ParseViewIndex(item_status.substr(begin, i - begin));
+    if (!number)
+    {
+      return std::nullopt;
+    }
+    numbers.push_back(*number);
+  }
+  if (numbers.size() != 2 || item_count <= 0)
+  {
+    return std::nullopt;
+  }
+
+  // 「項目 N / M」「Item N of M」のどちらの順でも、総数と一致しない方が N
+  int position = 0;
+  if (numbers[1] == item_count)
+  {
+    position = numbers[0];
+  }
+  else if (numbers[0] == item_count)
+  {
+    position = numbers[1];
+  }
+  else
+  {
+    return std::nullopt;
+  }
+  if (position < 1 || position > item_count)
+  {
+    return std::nullopt;
+  }
+  return position - 1;
 }
 
 std::vector<std::wstring> DesktopFolders()

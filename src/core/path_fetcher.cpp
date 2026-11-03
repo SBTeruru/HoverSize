@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -56,6 +57,27 @@ struct UiaItem
 {
   std::wstring name;
   RECT rect{};
+  std::wstring automation_id; // エクスプローラーのファイル一覧では、ビュー内の項目の番号 (グループ表示ではグループ内の番号)
+  std::wstring item_status; // エクスプローラーのファイル一覧では「項目 8 / 12」(グループ表示でも通し番号)
+  ComPtr<IUIAutomationElement> element; // 「種類」列の値を後から読むため
+};
+
+struct IdListDeleter
+{
+  using pointer = PIDLIST_ABSOLUTE; // __unaligned 付きのポインターのまま持つ
+  void operator()(PIDLIST_ABSOLUTE id_list) const noexcept
+  {
+    CoTaskMemFree(id_list);
+  }
+};
+using AbsoluteIdList = std::unique_ptr<ITEMIDLIST_ABSOLUTE, IdListDeleter>;
+
+// エクスプローラーに表示中のフォルダー
+struct ShellFolder
+{
+  std::wstring path;
+  AbsoluteIdList id_list;
+  ComPtr<IFolderView2> view; // 取得できなければ null (番号から項目を引けないだけで、パスは使える)
 };
 
 // カーソル下のウィンドウから GetParent でトップレベルまで辿ったウィンドウクラス名 (ClassifySurface に渡す)
@@ -141,13 +163,17 @@ private:
 
   bool EnsureUia();
   std::optional<UiaItem> ItemFromPoint(POINT pt);
-  std::optional<std::wstring> CurrentFolderPath(HWND root, HWND tab);
+  std::optional<std::wstring> TypeColumnText(const UiaItem& item);
+  std::optional<ShellFolder> CurrentFolder(HWND root, HWND tab);
   ComPtr<IShellBrowser> FindShellBrowser(HWND root, HWND tab);
-  std::optional<std::wstring> ResolveChild(const std::vector<std::wstring>& folders, const std::wstring& name);
+  static std::optional<std::wstring> PathFromView(const ShellFolder& folder, const UiaItem& item);
+  std::optional<std::wstring> ResolveChild(const std::vector<std::wstring>& folders, const UiaItem& item);
   static std::optional<std::wstring> FindByDisplayName(const std::wstring& folder, const std::wstring& name);
 
   ComPtr<IUIAutomation> uia_;
   ComPtr<IUIAutomationCacheRequest> cache_request_;
+  ComPtr<IUIAutomationCacheRequest> value_request_; // 「種類」列の値 (ValuePattern) を読む
+  ComPtr<IUIAutomationCondition> type_column_; // 「種類」列のセル (AutomationId = System.ItemTypeText)
   ComPtr<IUIAutomationTreeWalker> walker_;
   ComPtr<IShellWindows> shell_windows_;
 
@@ -226,12 +252,18 @@ std::optional<Resolver::Hit> Resolver::HitExplorerFileList(POINT pt, HWND hit, H
   {
     return std::nullopt;
   }
-  auto folder = CurrentFolderPath(root, tab);
+  auto folder = CurrentFolder(root, tab);
   if (!folder)
   {
     return std::nullopt;
   }
-  auto path = ResolveChild({ *folder }, item->name);
+  // 項目をビューから直接引く (表示名から推測しないので、同じ表示名の MultiMC と MultiMC.lnk も取り違えない)。
+  // 引けなければ表示名から探す
+  auto path = PathFromView(*folder, *item);
+  if (!path)
+  {
+    path = ResolveChild({ folder->path }, *item);
+  }
   if (!path)
   {
     return std::nullopt;
@@ -307,7 +339,7 @@ std::optional<Resolver::Hit> Resolver::HitDesktop(POINT pt)
   }
   // デスクトップは自分のデスクトップとパブリックのデスクトップを重ねて表示している。
   // 「PC」「ごみ箱」などファイルシステム外のアイコンはどちらにも無いので表示しない
-  auto path = ResolveChild(DesktopFolders(), item->name);
+  auto path = ResolveChild(DesktopFolders(), *item);
   if (!path)
   {
     return std::nullopt;
@@ -327,7 +359,7 @@ std::optional<Resolver::Hit> Resolver::HitFileDialog(POINT pt, HWND root)
   {
     return std::nullopt;
   }
-  auto path = ResolveChild({ *folder }, item->name);
+  auto path = ResolveChild({ *folder }, *item);
   if (!path)
   {
     return std::nullopt;
@@ -356,13 +388,27 @@ bool Resolver::EnsureUia()
   // 1 回の呼び出しで必要なプロパティをまとめて取得し、プロセス間呼び出しの回数を減らす
   ComPtr<IUIAutomationCacheRequest> cache_request;
   ComPtr<IUIAutomationTreeWalker> walker;
-  if (FAILED(uia->CreateCacheRequest(&cache_request)) || FAILED(cache_request->AddProperty(UIA_NamePropertyId)) || FAILED(cache_request->AddProperty(UIA_ControlTypePropertyId)) || FAILED(cache_request->AddProperty(UIA_BoundingRectanglePropertyId)) || FAILED(uia->get_ControlViewWalker(&walker)))
+  if (FAILED(uia->CreateCacheRequest(&cache_request)) || FAILED(cache_request->AddProperty(UIA_NamePropertyId)) || FAILED(cache_request->AddProperty(UIA_ControlTypePropertyId)) || FAILED(cache_request->AddProperty(UIA_BoundingRectanglePropertyId)) || FAILED(cache_request->AddProperty(UIA_AutomationIdPropertyId)) || FAILED(cache_request->AddProperty(UIA_ItemStatusPropertyId)) || FAILED(uia->get_ControlViewWalker(&walker)))
+  {
+    return false;
+  }
+
+  ComPtr<IUIAutomationCacheRequest> value_request;
+  ComPtr<IUIAutomationCondition> type_column;
+  VARIANT column_id{};
+  V_VT(&column_id) = VT_BSTR;
+  V_BSTR(&column_id) = SysAllocString(L"System.ItemTypeText");
+  const bool ok = V_BSTR(&column_id) && SUCCEEDED(uia->CreateCacheRequest(&value_request)) && SUCCEEDED(value_request->AddProperty(UIA_ValueValuePropertyId)) && SUCCEEDED(uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, column_id, &type_column));
+  VariantClear(&column_id);
+  if (!ok)
   {
     return false;
   }
 
   uia_ = std::move(uia);
   cache_request_ = std::move(cache_request);
+  value_request_ = std::move(value_request);
+  type_column_ = std::move(type_column);
   walker_ = std::move(walker);
   return true;
 }
@@ -398,6 +444,16 @@ std::optional<UiaItem> Resolver::ItemFromPoint(POINT pt)
         return std::nullopt;
       }
       item.name = TakeBstr(name);
+      // 無くても表示名からの解決はできる (失敗しても空のまま)
+      if (BSTR id = nullptr; SUCCEEDED(element->get_CachedAutomationId(&id)))
+      {
+        item.automation_id = TakeBstr(id);
+      }
+      if (BSTR status = nullptr; SUCCEEDED(element->get_CachedItemStatus(&status)))
+      {
+        item.item_status = TakeBstr(status);
+      }
+      item.element = std::move(element);
       return item;
     }
     if (type == UIA_ListControlTypeId)
@@ -474,7 +530,7 @@ ComPtr<IShellBrowser> Resolver::FindShellBrowser(HWND root, HWND tab)
   return nullptr;
 }
 
-std::optional<std::wstring> Resolver::CurrentFolderPath(HWND root, HWND tab)
+std::optional<ShellFolder> Resolver::CurrentFolder(HWND root, HWND tab)
 {
   // 前回と同じウィンドウ / タブなら列挙を省く。失敗したら (閉じられた等) 列挙し直す
   for (int attempt = 0; attempt < 2; ++attempt)
@@ -501,36 +557,117 @@ std::optional<std::wstring> Resolver::CurrentFolderPath(HWND root, HWND tab)
       continue;
     }
 
+    ShellFolder result;
+    result.id_list.reset(pidl);
     // 「PC」「ライブラリ」などファイルシステム外のフォルダーでは失敗する
-    std::wstring path(32768, L'\0');
-    const BOOL ok = SHGetPathFromIDListEx(pidl, path.data(), static_cast<DWORD>(path.size()), GPFIDL_DEFAULT);
-    CoTaskMemFree(pidl);
-    if (!ok)
+    result.path.assign(32768, L'\0');
+    if (!SHGetPathFromIDListEx(result.id_list.get(), result.path.data(), static_cast<DWORD>(result.path.size()), GPFIDL_DEFAULT))
     {
       return std::nullopt;
     }
-    path.resize(wcslen(path.c_str()));
-    return path;
+    result.path.resize(wcslen(result.path.c_str()));
+    folder_view.As(&result.view);
+    return result;
   }
   return std::nullopt;
 }
 
-std::optional<std::wstring> Resolver::ResolveChild(const std::vector<std::wstring>& folders, const std::wstring& name)
+std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, const UiaItem& item)
 {
-  // 通常は表示名 = フォルダー名 / ファイル名。拡張子を非表示にしている場合のファイルも探す
-  if (auto path = ResolveInFolders(folders, name))
+  if (!folder.view)
   {
-    return path;
+    return std::nullopt;
+  }
+
+  // グループで表示していると AutomationId はグループ内の番号になるので、通し番号の ItemStatus を使う。
+  // 表示名の確認だけでは、グループ内の番号が偶然、同じ表示名の別の項目の通し番号に当たったときに取り違えるので、先に判定する
+  PROPERTYKEY group_by{};
+  BOOL ascending = TRUE;
+  if (FAILED(folder.view->GetGroupBy(&group_by, &ascending)))
+  {
+    return std::nullopt;
+  }
+  std::optional<int> index;
+  if (IsEqualGUID(group_by.fmtid, GUID_NULL) && group_by.pid == 0) // PKEY_Null: グループ表示なし
+  {
+    index = ParseViewIndex(item.automation_id);
+  }
+  else if (int count = 0; SUCCEEDED(folder.view->ItemCount(SVGIO_ALLVIEW, &count)))
+  {
+    index = ParseItemStatusIndex(item.item_status, count);
+  }
+  if (!index)
+  {
+    return std::nullopt;
+  }
+
+  // Explorer への呼び出しは Item の 1 回だけ。PIDL の結合と名前の取得はこのプロセス内で行う
+  PITEMID_CHILD child = nullptr;
+  if (FAILED(folder.view->Item(*index, &child)))
+  {
+    return std::nullopt;
+  }
+  const AbsoluteIdList full(ILCombine(folder.id_list.get(), child));
+  CoTaskMemFree(child);
+  ComPtr<IShellItem> shell_item;
+  if (!full || FAILED(SHCreateItemFromIDList(full.get(), IID_PPV_ARGS(&shell_item))))
+  {
+    return std::nullopt;
+  }
+
+  // 番号がずれていない (UIA の項目とビューの項目が同じ) ことを表示名で確かめる
+  PWSTR display = nullptr;
+  if (FAILED(shell_item->GetDisplayName(SIGDN_PARENTRELATIVE, &display)) || TakeCoTaskString(display) != item.name)
+  {
+    return std::nullopt;
+  }
+  PWSTR fs_path = nullptr;
+  if (FAILED(shell_item->GetDisplayName(SIGDN_FILESYSPATH, &fs_path)))
+  {
+    return std::nullopt;
+  }
+  return TakeCoTaskString(fs_path);
+}
+
+std::optional<std::wstring> Resolver::ResolveChild(const std::vector<std::wstring>& folders, const UiaItem& item)
+{
+  // 通常は表示名 = フォルダー名 / ファイル名。拡張子が隠れている場合のファイルも探す
+  const std::vector<std::wstring> candidates = FindCandidates(folders, item.name);
+  if (!candidates.empty())
+  {
+    // 同じ表示名の項目が複数ある (MultiMC と MultiMC.lnk など) ときだけ、「種類」列を読む (詳細表示のときだけある)
+    return PickCandidate(candidates, item.name, candidates.size() > 1 ? TypeColumnText(item) : std::nullopt);
   }
   // desktop.ini による多言語名 (例: 「ドキュメント」) などで表示名と実名が異なる場合
   for (const std::wstring& folder : folders)
   {
-    if (auto path = FindByDisplayName(folder, name))
+    if (auto path = FindByDisplayName(folder, item.name))
     {
       return path;
     }
   }
   return std::nullopt;
+}
+
+std::optional<std::wstring> Resolver::TypeColumnText(const UiaItem& item)
+{
+  ComPtr<IUIAutomationElement> cell;
+  if (!item.element || FAILED(item.element->FindFirstBuildCache(TreeScope_Children, type_column_.Get(), value_request_.Get(), &cell)) || !cell)
+  {
+    return std::nullopt;
+  }
+  VARIANT value{};
+  if (FAILED(cell->GetCachedPropertyValue(UIA_ValueValuePropertyId, &value)))
+  {
+    return std::nullopt;
+  }
+  std::optional<std::wstring> text;
+  if (V_VT(&value) == VT_BSTR && V_BSTR(&value))
+  {
+    text.emplace(V_BSTR(&value), SysStringLen(V_BSTR(&value)));
+  }
+  VariantClear(&value);
+  return text;
 }
 
 // フォルダーをこのプロセス内で列挙し、表示名が一致する項目を探す (Explorer への呼び出しは発生しない)

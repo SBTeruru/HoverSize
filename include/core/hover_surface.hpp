@@ -28,9 +28,24 @@ HoverSurface ClassifySurface(std::span<const std::wstring> window_classes);
 // ラベルは表示言語によって違うので、最初の「: 」より後をパスとして扱う。区切りが無い・パスが空なら nullopt
 std::optional<std::wstring> ParseAddressBarText(std::wstring_view text);
 
-// 表示名から実際のパスを探す。folders を順に見て、「フォルダー + 表示名」が存在すればそれを返す。
-// どこにも無ければ、拡張子を非表示にしている場合として「表示名 + 拡張子 1 つ」を探す (FindFileByStem)
-std::optional<std::wstring> ResolveInFolders(const std::vector<std::wstring>& folders, const std::wstring& display_name);
+// 表示名に当たる項目の候補を探す。folders を順に見て、候補のある最初のフォルダーの候補をすべて返す。
+// 候補は「フォルダー + 表示名」(フォルダーでもファイルでもよい) と、拡張子が隠れている場合の「表示名 + 拡張子 1 つ」のファイル
+// (FindFilesByStem)。例: 「MultiMC」には MultiMC (フォルダー) と MultiMC.lnk (.lnk の拡張子は常に隠れる) の両方が当たる
+std::vector<std::wstring> FindCandidates(const std::vector<std::wstring>& folders, const std::wstring& display_name);
+
+// 候補から、カーソル下の項目を 1 つに決める。候補が 1 つならそれ。複数なら、
+// 1. エクスプローラーでの表示名 (ShellDisplayName) が display_name と一致するものに絞る
+// 2. それでも複数なら、type_name (エクスプローラーの「種類」列の値) と種類名 (ShellTypeName) が一致するものに絞る
+// 1 つに決まらなければ nullopt (違う項目のサイズを出すよりは何も出さない)
+std::optional<std::wstring> PickCandidate(std::span<const std::wstring> candidates, const std::wstring& display_name, const std::optional<std::wstring>& type_name);
+
+// UIA の AutomationId (エクスプローラーのファイル一覧では、ビュー内の項目の番号 (0 から)) を番号にする。数字だけでなければ nullopt
+std::optional<int> ParseViewIndex(std::wstring_view automation_id);
+
+// UIA の ItemStatus (例: 「項目 8 / 12」「Item 8 of 12」) から、ビュー内の通し番号 (0 から) を取り出す。
+// グループで表示していると AutomationId はグループ内の番号になるが、ItemStatus は通し番号のまま。
+// 表示言語によって書式が違うので、整数がちょうど 2 つあり、一方が item_count と一致するときだけ、もう一方 − 1 を返す
+std::optional<int> ParseItemStatusIndex(std::wstring_view item_status, int item_count);
 
 // デスクトップに表示される項目の実体があるフォルダー (自分のデスクトップ、パブリックのデスクトップ)
 std::vector<std::wstring> DesktopFolders();

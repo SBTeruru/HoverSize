@@ -24,20 +24,28 @@
 
 * `ItemType` は空なので、`ItemType` と `SHGetFileInfo(SHGFI_TYPENAME)` を照合する案は使えない。
 * 「種類」列は詳細表示で、かつ列を表示しているときにしか無い。
-* `AutomationId` は、ビュー内の項目の番号 (`IFolderView` の index) になっていた。フォルダーの 12 項目すべてで一致した。
+* `AutomationId` は、ビュー内の項目の番号 (`IFolderView` の index) になっていた。フォルダーの 12 項目すべてで一致した。大アイコンでも一致した (この表示では「種類」列は無い)。
+* **グループで表示 (種類) では一致しない**。`AutomationId` はグループごとに 0 から数え直しになる (例: ショートカットのグループの MultiMC は `1` だが、`IFolderView` の通し番号は `7`)。`IFolderView` の順序はグループ順の並び (画面の並び) と一致していた。また、UIA に出ていたのは画面に表示されている 9 項目だけだった (仮想化)。
+* **`ItemStatus` はグループ表示でも通し番号**。表示されていた 9 項目すべてで「項目 N / 12」の N − 1 が `IFolderView` の番号と一致した (例: ショートカットの MultiMC は `AutomationId` = `1`、`ItemStatus` =「項目 8 / 12」、`IFolderView` の 7 番 = `MultiMC.lnk`)。通常表示 (詳細) でも同じく一致していた。
+* `IFolderView::GetItemPosition` で項目の位置を取り、UIA の矩形と比べる案は、詳細表示では `E_NOTIMPL` が返り使えない。
 
 ### 方針: ファイル一覧は番号で項目を引く
 
 1. **ファイル一覧**: UIA の `AutomationId` を番号として `IFolderView2::GetItem` を呼び、`SIGDN_FILESYSPATH` でパスを得る。表示名からは推測しない。
-   * `IShellBrowser` は今の現在フォルダーの取得 (`CurrentFolderPath`) と同じものを使う。追加は Explorer への呼び出し 1 回 (`QueryActiveShellView` は今の処理と共有する)。
+   * `IShellBrowser` / `IFolderView` は今の現在フォルダーの取得 (`CurrentFolder`) と同じものを使う。追加は Explorer への呼び出し 2 回 (`GetGroupBy` と `Item`。グループ表示中は `ItemCount` も)。`Item` で得た子の PIDL を現在フォルダーの PIDL と結合し、名前の取得はこのプロセス内で行う。
+   * **グループで表示しているときは `ItemStatus` の番号を使う**。グループ表示では `AutomationId` がグループごとに 0 から数え直しになり、`IFolderView` の通し番号と合わない。一方、UIA の `ItemStatus` (「項目 8 / 12」) はグループ表示でも通し番号 (1 から) になっている (下の調査結果)。
+     * グループ表示かどうかは `IFolderView2::GetGroupBy` で判定する (`PKEY_Null` なら表示していない)。表示名の確認だけに頼ると、グループ内の番号が偶然、同名の別の項目の通し番号に当たったとき (例: グループ内 1 番目のショートカット MultiMC と、通し番号 1 のフォルダー MultiMC) に取り違えるので、必ず事前に判定する。
+     * `ItemStatus` は表示用の文字列で、言語によって書式が変わる。文字列から整数をちょうど 2 つ取り出し、一方が `IFolderView::ItemCount(SVGIO_ALLVIEW)` と一致するときだけ、もう一方 − 1 を番号として使う (両方が一致するなら最後の項目)。取り出せない・一致しないときは 2 へ。
+     * グループ表示でない場合は、言語に依存しない `AutomationId` を使う。
    * **番号のずれの確認**: 取れた項目の表示名 (`SIGDN_PARENTRELATIVE`) が UIA の項目名と一致しないときは、採用しない (2 へ)。
    * これで、同名のショートカットとフォルダー、拡張子を隠した `twin.md` / `twin.txt`、`desktop.ini` による多言語名を、どれも正確に解決できる。
-2. **デスクトップ・ファイルダイアログ、および 1 が使えないとき**: 今の名前による解決 (`ResolveInFolders`) を使う。ただし、候補をすべて集めてから決める。
-   * 候補は「フォルダー + 項目名」と「項目名.*」(`FindFileByStem` を、複数の候補を返す形に変える)。
+2. **デスクトップ・ファイルダイアログ、および 1 が使えないとき**: 名前による解決を使う。ただし、候補をすべて集めてから決める (`FindCandidates` → `PickCandidate`)。
+   * 候補は「フォルダー + 項目名」と「項目名.*」(`FindFilesByStem`)。
    * 候補が 1 つなら採用する。
-   * 候補が 2 つ以上あり、UIA の子要素に「種類」列 (`System.ItemTypeText`) があるときは、各候補の種類名 (`SHGetFileInfo(SHGFI_TYPENAME)`) がその値と一致するものに絞る。
+   * 候補が 2 つ以上なら、まずエクスプローラーでの表示名 (`SHGetFileInfo(SHGFI_DISPLAYNAME)`) が項目名と一致するものに絞る。拡張子を表示する設定で「note.txt」と「note.txt.bak」が並ぶ場合などは、これで決まる (候補を集める方式に変えたことで、このような場合に何も出なくならないようにする)。
+   * それでも 2 つ以上あり、UIA の子要素に「種類」列 (`System.ItemTypeText`) があるときは、各候補の種類名 (`SHGetFileInfo(SHGFI_TYPENAME)`) がその値と一致するものに絞る。「種類」列は候補が複数のときだけ読む (UIA の呼び出しが 1 回増えるため)。
 3. **何も表示しない条件** (違う項目のサイズを出すよりはよい):
-   * 候補が 2 つ以上あり、「種類」列が無い。
+   * 表示名で絞っても候補が 2 つ以上あり、「種類」列が無い。
    * 「種類」列の値と一致する候補が 0 個、または 2 つ以上ある。
 
 デスクトップも `IShellWindows::FindWindowSW(SWC_DESKTOP)` から `IFolderView` を取れるので、1 と同じ方式にできる可能性がある (Phase 1 で確認する)。ファイルダイアログはアプリのプロセスにあり、外から `IShellBrowser` を取れないので 2 のまま。
@@ -142,12 +150,17 @@ struct VolumeUsage
 ### Phase 1: 同名項目の取り違えの修正
 
 * [x] `C:\Users\sbter\minecraft` の詳細表示で、`ItemType` が空であること、`AutomationId` が `IFolderView` の番号と一致することを確認 (2026-11-03)
-* [ ] ほかの表示でも番号が一致するか確認する: 大アイコン・一覧・並べて表示、グループで表示 (種類)、並べ替えの変更、スクロールした先の項目 (仮想化)
+* [x] 大アイコン (`FVM_ICON`) でも 12 項目すべてで番号が一致することを確認。この表示では子要素は名前 (`System.ItemNameDisplay`) だけで、「種類」列は無い (2026-11-03)
+* [x] グループで表示 (種類) では、`AutomationId` がグループ内の番号になり一致しないこと、`ItemStatus` の「項目 N / M」の N − 1 は一致することを確認 (2026-11-03)
+* [ ] 英語版など、ほかの言語での `ItemStatus` の書式を確認する (整数 2 つの取り出しで足りるか)
+* [ ] ほかの表示でも番号が一致するか確認する: 一覧・並べて表示、並べ替えの変更、スクロールした先の項目 (仮想化)
 * [ ] デスクトップで `FindWindowSW(SWC_DESKTOP)` の `IFolderView` と UIA の項目の番号が一致するか確認する
-* [ ] `path_fetcher.cpp`: キャッシュ要求に `UIA_AutomationIdPropertyId` を追加し、ファイル一覧では `IFolderView2::GetItem` で項目を取得する (表示名の一致を確かめ、だめなら名前による解決へ)
-* [ ] `file_info.cpp`: `FindFileByStem` を、候補をすべて返す形に変える
-* [ ] `hover_surface.cpp`: `ResolveInFolders` で候補を集め、1 つならそれ、複数なら「種類」列の値で絞り込む (何も表示しない条件も含める)
-* [ ] テスト: `MultiMC` と `MultiMC.lnk` が並ぶフォルダーでの名前による解決 (種類名あり → それぞれに解決、種類名なし → 解決しない)、`twin.md` / `twin.txt` を種類名で区別できること
+* [x] `path_fetcher.cpp`: キャッシュ要求に `UIA_AutomationIdPropertyId` / `UIA_ItemStatusPropertyId` を追加し、ファイル一覧では `IFolderView::Item` で項目を取得する (`PathFromView`。グループ表示中は `ItemStatus` から通し番号を取り出す。表示名の一致を確かめ、だめなら名前による解決へ)
+* [x] `ItemStatus` / `AutomationId` から番号を取り出す関数を切り出してテストする (`ParseItemStatusIndex` / `ParseViewIndex`)
+* [x] `file_info.cpp`: `FindFileByStem` を、候補をすべて返す `FindFilesByStem` に変え、`ShellTypeName` / `ShellDisplayName` を追加
+* [x] `hover_surface.cpp`: `ResolveInFolders` を `FindCandidates` (候補を集める) と `PickCandidate` (表示名 → 「種類」列で 1 つに決める) に分ける
+* [x] テスト: `MultiMC` と `MultiMC.lnk` が並ぶフォルダーでの名前による解決 (種類名あり → それぞれに解決、種類名なし → 解決しない)、`twin.md` / `twin.txt` を表示名または種類名で区別できること (テストは 80 件)
+* [x] 実機で、`C:\Users\sbter\minecraft` の MultiMC (フォルダー) と MultiMC (ショートカット) がそれぞれ正しく表示されること (詳細・大アイコン・グループ表示) (2026-11-03)
 
 ### Phase 2: リパースポイントと `(リンク先)`
 

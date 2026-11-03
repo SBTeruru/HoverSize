@@ -50,16 +50,15 @@ std::optional<FileInfo> QueryFileInfo(const std::wstring& path)
   return info;
 }
 
-std::optional<std::wstring> FindFileByStem(const std::wstring& folder, const std::wstring& stem)
+std::vector<std::wstring> FindFilesByStem(const std::wstring& folder, const std::wstring& stem)
 {
+  std::vector<std::wstring> found;
   WIN32_FIND_DATAW data{};
   HANDLE find = FindFirstFileExW(ToExtendedLengthPath(JoinPath(folder, stem + L".*")).c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
   if (find == INVALID_HANDLE_VALUE)
   {
-    return std::nullopt;
+    return found;
   }
-  std::optional<std::wstring> found;
-  bool ambiguous = false;
   do
   {
     const std::wstring_view name(data.cFileName);
@@ -68,15 +67,37 @@ std::optional<std::wstring> FindFileByStem(const std::wstring& folder, const std
     {
       continue;
     }
-    if (found)
-    {
-      ambiguous = true;
-      break;
-    }
-    found = JoinPath(folder, name);
+    found.push_back(JoinPath(folder, name));
   } while (FindNextFileW(find, &data));
   FindClose(find);
-  return ambiguous ? std::nullopt : found;
+  return found;
+}
+
+std::wstring ShellTypeName(const std::wstring& path)
+{
+  const DWORD attributes = GetFileAttributesW(ToExtendedLengthPath(path).c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES)
+  {
+    return {};
+  }
+  // SHGFI_USEFILEATTRIBUTES: 属性と拡張子だけから種類名を引く (ファイルを開かない)
+  SHFILEINFOW shell_info{};
+  const DWORD kind = (attributes & FILE_ATTRIBUTE_DIRECTORY) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+  if (!SHGetFileInfoW(path.c_str(), kind, &shell_info, sizeof(shell_info), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES))
+  {
+    return {};
+  }
+  return shell_info.szTypeName;
+}
+
+std::wstring ShellDisplayName(const std::wstring& path)
+{
+  SHFILEINFOW shell_info{};
+  if (!SHGetFileInfoW(path.c_str(), 0, &shell_info, sizeof(shell_info), SHGFI_DISPLAYNAME))
+  {
+    return {};
+  }
+  return shell_info.szDisplayName;
 }
 
 } // namespace hoversize::core

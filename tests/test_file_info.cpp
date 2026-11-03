@@ -4,7 +4,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
+#include <string>
+#include <vector>
 
 using namespace hoversize::core;
 using hoversize::testing::CreateSizedFile;
@@ -62,7 +65,7 @@ TEST_CASE("QueryFileInfo rejects folders and missing files", "[file_info]")
   CHECK_FALSE(QueryFileInfo((temp.path() / L"missing.txt").wstring()).has_value());
 }
 
-TEST_CASE("FindFileByStem resolves a name shown without its extension", "[file_info]")
+TEST_CASE("FindFilesByStem finds files shown without their extension", "[file_info]")
 {
   TempDir temp;
   const auto& dir = temp.path();
@@ -71,15 +74,49 @@ TEST_CASE("FindFileByStem resolves a name shown without its extension", "[file_i
   CreateSizedFile(dir / L"twin.md", 1);
   CreateSizedFile(dir / L"twin.txt", 1);
   std::filesystem::create_directory(dir / L"folder.d");
+  const auto find = [&](const wchar_t* stem)
+  {
+    auto files = FindFilesByStem(dir.wstring(), stem);
+    std::ranges::sort(files);
+    return files;
+  };
 
-  CHECK(FindFileByStem(dir.wstring(), L"note") == (dir / L"note.txt").wstring());
-  CHECK(FindFileByStem(dir.wstring(), L"NOTE") == (dir / L"note.txt").wstring());
+  CHECK(find(L"note") == std::vector<std::wstring>{ (dir / L"note.txt").wstring() });
+  CHECK(find(L"NOTE") == std::vector<std::wstring>{ (dir / L"note.txt").wstring() });
   // 隠れるのは最後の拡張子だけ
-  CHECK(FindFileByStem(dir.wstring(), L"archive.tar") == (dir / L"archive.tar.gz").wstring());
-  CHECK_FALSE(FindFileByStem(dir.wstring(), L"archive").has_value());
-  // 同じ表示名のファイルが複数あるときは決められない
-  CHECK_FALSE(FindFileByStem(dir.wstring(), L"twin").has_value());
+  CHECK(find(L"archive.tar") == std::vector<std::wstring>{ (dir / L"archive.tar.gz").wstring() });
+  CHECK(find(L"archive").empty());
+  // 同じ表示名のファイルはすべて返す (どれにするかは呼び出し側で決める)
+  CHECK(find(L"twin") == std::vector<std::wstring>{ (dir / L"twin.md").wstring(), (dir / L"twin.txt").wstring() });
   // フォルダーは対象外
-  CHECK_FALSE(FindFileByStem(dir.wstring(), L"folder").has_value());
-  CHECK_FALSE(FindFileByStem(dir.wstring(), L"missing").has_value());
+  CHECK(find(L"folder").empty());
+  CHECK(find(L"missing").empty());
+}
+
+TEST_CASE("ShellTypeName tells folders and shortcuts apart", "[file_info]")
+{
+  TempDir temp;
+  const auto& dir = temp.path();
+  std::filesystem::create_directory(dir / L"MultiMC");
+  CreateSizedFile(dir / L"MultiMC.lnk", 1);
+  CreateSizedFile(dir / L"note.txt", 1);
+
+  // 種類名は表示言語で変わる (「ファイル フォルダー」「File folder」) ので、空でないことと互いに違うことだけを確かめる
+  const std::wstring folder = ShellTypeName((dir / L"MultiMC").wstring());
+  const std::wstring shortcut = ShellTypeName((dir / L"MultiMC.lnk").wstring());
+  const std::wstring text = ShellTypeName((dir / L"note.txt").wstring());
+  CHECK_FALSE(folder.empty());
+  CHECK_FALSE(shortcut.empty());
+  CHECK_FALSE(text.empty());
+  CHECK(folder != shortcut);
+  CHECK(shortcut != text);
+  CHECK(ShellTypeName((dir / L"missing.txt").wstring()).empty());
+}
+
+TEST_CASE("ShellDisplayName always hides the extension of a shortcut", "[file_info]")
+{
+  TempDir temp;
+  CreateSizedFile(temp.path() / L"MultiMC.lnk", 1);
+  // .lnk は拡張子の表示設定にかかわらず拡張子を隠す (NeverShowExt)
+  CHECK(ShellDisplayName((temp.path() / L"MultiMC.lnk").wstring()) == L"MultiMC");
 }
