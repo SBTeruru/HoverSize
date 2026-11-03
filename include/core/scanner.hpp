@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -39,6 +40,19 @@ struct ScanOptions
   // 走査の制限時間。超えたら走査を打ち切り、それまでの集計を概算として返す (ScanResult::timed_out)。0 なら無制限。
   // 1 回の I/O が返らない場合も、制限時間でその I/O を取り消して打ち切る
   std::chrono::milliseconds timeout{ 0 };
+  // true なら、直下の子フォルダーのうち、配下を最後まで読み終えたものの結果を集める (ScanJob::TakeCompletedChildren)。
+  // 親の走査が終わる前でも、止めた後でも、それまでに読み終えた子の結果は取り出せる。
+  // 子の識別に FileID を使うので、FileID を返さないファイルシステム (FAT 等) では集めない
+  bool collect_children = false;
+  // 集める子の大きさの下限 (配下のファイル数 + フォルダー数)。小さい子は読み直してもすぐ終わるので集めない
+  uint32_t child_min_entries = 1000;
+};
+
+// 直下の子フォルダー 1 つ分の、最後まで読み終えた結果 (ScanOptions::collect_children)
+struct ChildScanResult
+{
+  std::array<uint8_t, 16> file_id{}; // 子フォルダーの FileID (ボリュームのシリアル番号と組み合わせてキャッシュのキーにする)
+  ScanResult stats; // is_complete = true。読めない項目があれば is_partial
 };
 
 namespace detail
@@ -93,6 +107,8 @@ public:
   // 走査の終了 (完了・中断) まで待つ。テスト・ベンチマーク用 (UI スレッドからは呼ばない)
   void Wait() const noexcept;
   [[nodiscard]] ScanResult Snapshot() const;
+  // 前回の呼び出しより後に読み終えた直下の子フォルダーの結果 (ScanOptions::collect_children)。走査中・終了後・停止後に呼べる
+  [[nodiscard]] std::vector<ChildScanResult> TakeCompletedChildren();
 
 private:
   std::shared_ptr<detail::ScanState> state_;

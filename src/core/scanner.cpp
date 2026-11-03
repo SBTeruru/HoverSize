@@ -11,11 +11,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <memory_resource>
 #include <mutex>
 #include <stop_token>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -65,6 +67,29 @@ struct ScanState
   bool has_more_child_folders = false;
   std::atomic<bool> child_folders_ready{ false };
 
+  // 直下の子フォルダーごとの集計 (ScanOptions::collect_children)。ルートの列挙が終わった時点で作り、
+  // それ以降は各要素の値だけが変わる (子のタスクはその後でキューに積まれるので、作った内容は見える)
+  struct Child
+  {
+    std::array<uint8_t, 16> file_id{};
+    std::atomic<uint64_t> total_bytes{ 0 };
+    std::atomic<uint64_t> allocated_bytes{ 0 };
+    std::atomic<uint32_t> file_count{ 0 };
+    std::atomic<uint32_t> folder_count{ 0 };
+    std::atomic<bool> partial{ false };
+    // この子の配下を処理中の単位 (子自身を辿り始めたもの、または配下の一部を渡されたタスク) の数。0 になったら読み終えた
+    std::atomic<uint32_t> pending{ 0 };
+    // 子自身の直下の子フォルダー名 (子自身を列挙するスレッドが 1 回だけ書く。pending の減算で完了を判定するスレッドへ見える)
+    std::vector<std::wstring> child_folder_names;
+    bool has_more_child_folders = false;
+  };
+  bool collect_children = false;
+  uint32_t child_min_entries = 0;
+  std::unique_ptr<Child[]> children;
+  size_t child_count = 0;
+  std::mutex completed_mutex;
+  std::vector<ChildScanResult> completed_children;
+
   // この走査のタスクを処理中のスレッド。停止後に、応答しないネットワークドライブ等で止まっている
   // 同期 I/O (NtOpenFile・NtQueryDirectoryFileEx 等) を CancelSynchronousIo で取り消すために使う
   std::mutex busy_mutex;
@@ -104,6 +129,7 @@ struct DirEntry
   uint64_t size;
   uint64_t allocated;
   std::wstring_view name;
+  const FILE_ID_128* file_id; // FILE_FULL_DIR_INFO (FAT 等) では nullptr
 };
 
 // 列挙バッファー内のエントリを順に fn へ渡す
@@ -113,7 +139,12 @@ void ForEachEntry(const std::byte* buffer, Fn&& fn)
   for (const std::byte* cursor = buffer;;)
   {
     const auto* info = reinterpret_cast<const Info*>(cursor);
-    fn(DirEntry{ info->FileAttributes, static_cast<uint64_t>(info->EndOfFile.QuadPart), static_cast<uint64_t>(info->AllocationSize.QuadPart), std::wstring_view(info->FileName, info->FileNameLength / sizeof(WCHAR)) });
+    const FILE_ID_128* file_id = nullptr;
+    if constexpr (std::is_same_v<Info, FILE_ID_EXTD_DIR_INFO>)
+    {
+      file_id = &info->FileId;
+    }
+    fn(DirEntry{ info->FileAttributes, static_cast<uint64_t>(info->EndOfFile.QuadPart), static_cast<uint64_t>(info->AllocationSize.QuadPart), std::wstring_view(info->FileName, info->FileNameLength / sizeof(WCHAR)), file_id });
     if (info->NextEntryOffset == 0)
     {
       break;
@@ -281,13 +312,44 @@ bool ShouldStop(ScanState& state, const std::stop_token& pool_stop)
   return false;
 }
 
-// 読めない項目があったことを記録する。停止後に取り消された I/O の失敗は、アクセスできなかった項目として扱わない
-void MarkPartial(ScanState& state) noexcept
+// 読めない項目があったことを記録する (child は、その項目がどの直下の子の配下か。-1 ならどの子でもない)。
+// 停止後に取り消された I/O の失敗は、アクセスできなかった項目として扱わない
+void MarkPartial(ScanState& state, int32_t child) noexcept
 {
   if (!state.stop.stop_requested())
   {
     state.partial.store(true, std::memory_order_relaxed);
+    if (child >= 0)
+    {
+      state.children[static_cast<size_t>(child)].partial.store(true, std::memory_order_relaxed);
+    }
   }
+}
+
+// 直下の子の配下を処理する単位が 1 つ終わった。最後の単位なら、その子は読み終えたので結果を集める
+void FinishChildUnit(ScanState& state, int32_t child)
+{
+  ScanState::Child& entry = state.children[static_cast<size_t>(child)];
+  if (entry.pending.fetch_sub(1, std::memory_order_acq_rel) != 1)
+  {
+    return;
+  }
+  ChildScanResult result;
+  result.file_id = entry.file_id;
+  result.stats.total_bytes = entry.total_bytes.load(std::memory_order_relaxed);
+  result.stats.allocated_bytes = entry.allocated_bytes.load(std::memory_order_relaxed);
+  result.stats.file_count = entry.file_count.load(std::memory_order_relaxed);
+  result.stats.folder_count = entry.folder_count.load(std::memory_order_relaxed);
+  result.stats.is_partial = entry.partial.load(std::memory_order_relaxed);
+  result.stats.is_complete = true;
+  if (static_cast<uint64_t>(result.stats.file_count) + result.stats.folder_count < state.child_min_entries)
+  {
+    return; // 小さい子は読み直してもすぐ終わる
+  }
+  result.stats.child_folder_names = std::move(entry.child_folder_names);
+  result.stats.has_more_child_folders = entry.has_more_child_folders;
+  const std::scoped_lock lock(state.completed_mutex);
+  state.completed_children.push_back(std::move(result));
 }
 
 // 処理中のスレッドが止まっている同期 I/O を取り消す (処理中の登録・解除と同じロックの中で行うので、
@@ -341,15 +403,19 @@ struct Task
 {
   std::shared_ptr<ScanState> state; // nullptr ならスレッド終了の合図
   HANDLE directory = nullptr; // nullptr ならルートを開くところから始める
+  int32_t child = -1; // directory がどの直下の子の配下か (子の集計をしないとき・どの子でもないときは -1)
+  bool child_root = false; // directory が直下の子そのもの
 };
 
 // 走査中のディレクトリ。子ディレクトリ名はタスクごとの pmr 領域に置く
 struct Frame
 {
-  Frame(HANDLE directory, std::pmr::memory_resource* memory)
+  Frame(HANDLE directory, std::pmr::memory_resource* memory, int32_t child_index = -1, bool starts_unit = false)
     : handle(directory)
     , names(memory)
     , spans(memory)
+    , child(child_index)
+    , unit_root(starts_unit)
   {
   }
 
@@ -357,6 +423,18 @@ struct Frame
   std::pmr::vector<wchar_t> names; // 子ディレクトリ名を連結したもの
   std::pmr::vector<std::pair<uint32_t, uint32_t>> spans; // names 内の (開始位置, 長さ)
   size_t next = 0; // 次に開く子ディレクトリ
+  int32_t child; // どの直下の子の配下か (-1 ならどの子でもない)
+  bool unit_root; // 直下の子の配下を処理する単位の起点 (このフレームを閉じたら FinishChildUnit)
+};
+
+// ListDirectory に渡す、列挙するディレクトリの位置づけ
+struct ListContext
+{
+  bool is_root = false; // 走査のルート
+  bool is_child_root = false; // 直下の子そのもの (子自身の直下の子フォルダー名を記録する)
+  int32_t child = -1; // どの直下の子の配下か
+  std::vector<std::array<uint8_t, 16>>* child_ids = nullptr; // ルートのとき、辿る子ディレクトリの FileID を spans と同じ順に集める
+  bool* child_ids_missing = nullptr; // FileID の無いエントリがあった (FAT 等)
 };
 
 } // namespace
@@ -369,7 +447,7 @@ struct ScanPool::Impl
   void Submit(Task task);
   void WorkerLoop(const std::stop_token& stop);
   void ProcessTask(Task& task, std::byte* buffer, std::pmr::memory_resource* memory, const std::stop_token& pool_stop);
-  void ListDirectory(ScanState& state, Frame& frame, std::byte* buffer, bool is_root, const std::stop_token& pool_stop);
+  void ListDirectory(ScanState& state, Frame& frame, std::byte* buffer, const ListContext& context, const std::stop_token& pool_stop);
   bool ShouldDonate(const ScanState& state) const noexcept;
   static void FinishTask(const std::shared_ptr<ScanState>& state);
 
@@ -533,12 +611,33 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
   }
 
   std::pmr::vector<Frame> stack(memory);
-  stack.emplace_back(first, memory);
-  ListDirectory(state, stack.back(), buffer, is_root, pool_stop);
+  // 渡されたタスクが直下の子の配下なら、このタスクの最初のディレクトリが、その子の配下を処理する単位の起点
+  stack.emplace_back(first, memory, task.child, task.child >= 0);
+  if (is_root)
+  {
+    std::vector<std::array<uint8_t, 16>> child_ids;
+    bool child_ids_missing = false;
+    ListDirectory(state, stack.back(), buffer, ListContext{ true, false, -1, state.collect_children ? &child_ids : nullptr, &child_ids_missing }, pool_stop);
+    // 辿る子ディレクトリ (spans) ごとに集計を用意する。FileID が無い FS (FAT 等) では子の結果をキャッシュできないので集めない
+    if (state.collect_children && !child_ids_missing && !child_ids.empty() && child_ids.size() == stack.back().spans.size())
+    {
+      state.child_count = child_ids.size();
+      state.children = std::make_unique<ScanState::Child[]>(state.child_count);
+      for (size_t i = 0; i < state.child_count; ++i)
+      {
+        state.children[i].file_id = child_ids[i];
+      }
+    }
+  }
+  else
+  {
+    ListDirectory(state, stack.back(), buffer, ListContext{ false, task.child_root, task.child }, pool_stop);
+  }
   while (!stack.empty())
   {
     if (ShouldStop(state, pool_stop))
     {
+      // 閉じていない単位の子は読み終えていないので、結果を集めない
       state.cancelled.store(true, std::memory_order_release);
       break;
     }
@@ -547,23 +646,44 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
     if (top.next == top.spans.size())
     {
       CloseHandle(top.handle);
+      if (top.unit_root)
+      {
+        FinishChildUnit(state, top.child);
+      }
       stack.pop_back();
       continue;
     }
+    // ルートの列挙で用意した子の集計があれば、ルートの子ディレクトリは spans の順番がそのまま子の番号になる
+    const bool opening_child_root = is_root && stack.size() == 1 && state.children != nullptr;
+    const int32_t child_index = opening_child_root ? static_cast<int32_t>(top.next) : top.child;
     const auto [offset, length] = top.spans[top.next++];
     HANDLE child = OpenChildDirectory(top.handle, std::wstring_view(top.names.data() + offset, length));
     if (!child)
     {
-      MarkPartial(state);
+      // 直下の子そのものを開けなければ、その子の結果は作れない (親の結果だけ概算にする)
+      MarkPartial(state, opening_child_root ? -1 : top.child);
       continue;
     }
-    if (ShouldDonate(state))
+    // 渡すかどうかは 1 回だけ判定する (判定の間に変わると、単位の数え方と食い違う)
+    const bool donate = ShouldDonate(state);
+    if (opening_child_root)
     {
-      Submit(Task{ task.state, child });
+      // 直下の子を辿り始める (このタスクが辿るか、他のスレッドへ渡すかのどちらか 1 つの単位)
+      state.children[static_cast<size_t>(child_index)].pending.store(1, std::memory_order_relaxed);
+    }
+    else if (child_index >= 0 && donate)
+    {
+      // 子の配下の一部を他のスレッドへ渡す。渡したタスクも 1 つの単位として数える
+      // (このフレームの単位がまだ閉じていないので、ここで 0 になることはない)
+      state.children[static_cast<size_t>(child_index)].pending.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (donate)
+    {
+      Submit(Task{ task.state, child, child_index, opening_child_root });
       continue;
     }
-    stack.emplace_back(child, memory); // top は無効になる
-    ListDirectory(state, stack.back(), buffer, false, pool_stop);
+    stack.emplace_back(child, memory, child_index, opening_child_root); // top は無効になる
+    ListDirectory(state, stack.back(), buffer, ListContext{ false, opening_child_root, child_index }, pool_stop);
   }
 
   for (const Frame& frame : stack)
@@ -572,7 +692,7 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
   }
 }
 
-void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* buffer, bool is_root, const std::stop_token& pool_stop)
+void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* buffer, const ListContext& context, const std::stop_token& pool_stop)
 {
   uint64_t total_bytes = 0;
   uint64_t allocated_bytes = 0;
@@ -580,6 +700,8 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
   uint32_t folder_count = 0;
   std::vector<std::wstring> child_names;
   bool has_more_children = false;
+  // 走査のルートと直下の子そのものでは、直下の子フォルダー名を記録する
+  const bool record_names = context.is_root || context.is_child_root;
 
   const auto on_entry = [&](const DirEntry& entry)
   {
@@ -590,7 +712,7 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
     if (entry.attributes & FILE_ATTRIBUTE_DIRECTORY)
     {
       ++folder_count;
-      if (is_root)
+      if (record_names)
       {
         if (child_names.size() < kMaxChildFolderNames)
         {
@@ -606,6 +728,20 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
       {
         frame.spans.emplace_back(static_cast<uint32_t>(frame.names.size()), static_cast<uint32_t>(entry.name.size()));
         frame.names.insert(frame.names.end(), entry.name.begin(), entry.name.end());
+        if (context.child_ids)
+        {
+          if (entry.file_id)
+          {
+            std::array<uint8_t, 16> id{};
+            static_assert(sizeof(entry.file_id->Identifier) == sizeof(id));
+            std::memcpy(id.data(), entry.file_id->Identifier, id.size());
+            context.child_ids->push_back(id);
+          }
+          else
+          {
+            *context.child_ids_missing = true;
+          }
+        }
       }
     }
     else
@@ -626,7 +762,7 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
     }
     if (status == ReadStatus::kError)
     {
-      MarkPartial(state);
+      MarkPartial(state, context.child);
       break;
     }
     if (full_info)
@@ -648,7 +784,21 @@ void ScanPool::Impl::ListDirectory(ScanState& state, Frame& frame, std::byte* bu
   state.allocated_bytes.fetch_add(allocated_bytes, std::memory_order_relaxed);
   state.file_count.fetch_add(file_count, std::memory_order_relaxed);
   state.folder_count.fetch_add(folder_count, std::memory_order_relaxed);
-  if (is_root)
+  if (context.child >= 0)
+  {
+    ScanState::Child& child = state.children[static_cast<size_t>(context.child)];
+    child.total_bytes.fetch_add(total_bytes, std::memory_order_relaxed);
+    child.allocated_bytes.fetch_add(allocated_bytes, std::memory_order_relaxed);
+    child.file_count.fetch_add(file_count, std::memory_order_relaxed);
+    child.folder_count.fetch_add(folder_count, std::memory_order_relaxed);
+    if (context.is_child_root)
+    {
+      // 子そのものを列挙するのは 1 回だけ (書くのはこのスレッドだけ)
+      child.child_folder_names = std::move(child_names);
+      child.has_more_child_folders = has_more_children;
+    }
+  }
+  if (context.is_root)
   {
     PublishChildFolders(state, std::move(child_names), has_more_children);
   }
@@ -688,6 +838,8 @@ ScanJob::ScanJob(ScanPool& pool, std::wstring root, uint32_t job_id, HWND notify
   state_->id = job_id;
   state_->use_native_api = options.use_native_api;
   state_->requested_workers = options.max_workers;
+  state_->collect_children = options.collect_children;
+  state_->child_min_entries = options.child_min_entries;
   if (options.timeout.count() > 0)
   {
     state_->deadline = std::chrono::steady_clock::now() + options.timeout;
@@ -750,6 +902,12 @@ ScanResult ScanJob::Snapshot() const
     result.has_more_child_folders = state_->has_more_child_folders;
   }
   return result;
+}
+
+std::vector<ChildScanResult> ScanJob::TakeCompletedChildren()
+{
+  const std::scoped_lock lock(state_->completed_mutex);
+  return std::exchange(state_->completed_children, {});
 }
 
 } // namespace hoversize::core

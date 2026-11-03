@@ -508,3 +508,160 @@ TEST_CASE("A stop request is a cancellation, not a timeout", "[scanner][timeout]
   job.Wait();
   CHECK_FALSE(job.Snapshot().timed_out);
 }
+
+namespace
+{
+
+// ルートの直下の子フォルダーごとに、子を単独で走査した結果と、親の走査で集めた子の結果が一致するか確かめる
+void CheckChildrenMatch(const std::filesystem::path& root, const std::vector<ChildScanResult>& children, const ScanOptions& options)
+{
+  for (const auto& entry : std::filesystem::directory_iterator(root))
+  {
+    if (!entry.is_directory() || entry.is_symlink() || (GetFileAttributesW(entry.path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+      continue;
+    }
+    CAPTURE(entry.path().wstring());
+    const auto key = QueryCacheKey(entry.path().wstring());
+    REQUIRE(key);
+    const auto found = std::ranges::find(children, key->file_id, &ChildScanResult::file_id);
+    REQUIRE(found != children.end());
+    ScanOptions alone = options;
+    alone.collect_children = false;
+    const ScanResult expected = ScanAndWait(entry.path(), alone);
+    CHECK(found->stats.file_count == expected.file_count);
+    CHECK(found->stats.folder_count == expected.folder_count);
+    CHECK(found->stats.total_bytes == expected.total_bytes);
+    CHECK(found->stats.allocated_bytes == expected.allocated_bytes);
+    CHECK(found->stats.is_partial == expected.is_partial);
+    CHECK(found->stats.is_complete);
+    CHECK(found->stats.has_more_child_folders == expected.has_more_child_folders);
+    auto names = found->stats.child_folder_names;
+    auto expected_names = expected.child_folder_names;
+    std::ranges::sort(names);
+    std::ranges::sort(expected_names);
+    CHECK(names == expected_names);
+  }
+}
+
+} // namespace
+
+TEST_CASE("Each child folder's result equals scanning the child alone", "[scanner][children]")
+{
+  TempDir temp;
+  const auto& root = temp.path();
+  // 並列走査で子の配下が他のスレッドへ渡される程度の幅と深さを持たせる
+  for (int group = 0; group < 6; ++group)
+  {
+    for (int dir = 0; dir < 10; ++dir)
+    {
+      const auto path = root / std::format(L"g{}", group) / std::format(L"d{}", dir) / L"leaf";
+      std::filesystem::create_directories(path);
+      for (int file = 0; file <= group; ++file)
+      {
+        CreateSizedFile(path / std::format(L"f{}.bin", file), (static_cast<uint64_t>(group) * 1000) + (static_cast<uint64_t>(dir) * 10) + static_cast<uint64_t>(file));
+      }
+    }
+  }
+  std::filesystem::create_directory(root / L"empty");
+  CreateSizedFile(root / L"top.bin", 7);
+  // ジャンクションは辿らないので、子の結果にも含めない
+  CreateJunction(root / L"link", root / L"g0");
+
+  ScanOptions options = GenerateEngine();
+  CAPTURE(options.use_native_api, options.max_workers);
+  options.collect_children = true;
+  options.child_min_entries = 0;
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, root.wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  REQUIRE(job.Snapshot().is_complete);
+  const std::vector<ChildScanResult> children = job.TakeCompletedChildren();
+  CHECK(children.size() == 7); // g0〜g5 と empty
+  CheckChildrenMatch(root, children, options);
+  // 取り出した分は次の呼び出しでは返らない
+  CHECK(job.TakeCompletedChildren().empty());
+}
+
+TEST_CASE("Small child folders are not collected", "[scanner][children]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"small");
+  CreateSizedFile(temp.path() / L"small" / L"a.bin", 1);
+  std::filesystem::create_directories(temp.path() / L"large" / L"sub");
+  for (int i = 0; i < 10; ++i)
+  {
+    CreateSizedFile(temp.path() / L"large" / L"sub" / std::format(L"{}.bin", i), 1);
+  }
+
+  ScanOptions options;
+  options.collect_children = true;
+  options.child_min_entries = 10; // small は 1 件、large は 11 件 (フォルダー 1 + ファイル 10)
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  const auto children = job.TakeCompletedChildren();
+  REQUIRE(children.size() == 1);
+  CHECK(children[0].stats.file_count == 10);
+  CHECK(children[0].stats.folder_count == 1);
+}
+
+TEST_CASE("Child folders are not collected unless requested", "[scanner][children]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"sub");
+  CreateSizedFile(temp.path() / L"sub" / L"a.bin", 1);
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0);
+  job.Wait();
+  CHECK(job.TakeCompletedChildren().empty());
+}
+
+TEST_CASE("Children finished before a stop request are kept, the others are not", "[scanner][children]")
+{
+  // a はファイルだけ、b は子フォルダーを持つ。1 スレッドで a → b の順に辿り、b/sub を開くところで止めて停止を要求する
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"a");
+  CreateSizedFile(temp.path() / L"a" / L"1.bin", 10);
+  CreateSizedFile(temp.path() / L"a" / L"2.bin", 20);
+  std::filesystem::create_directories(temp.path() / L"b" / L"sub");
+  CreateSizedFile(temp.path() / L"b" / L"3.bin", 30);
+  HangingOpenFile hang;
+  // 子ディレクトリを開く NtOpenFile を 2 回 (a と b) だけ進める。3 回目 (b/sub) は返らない
+  hang.Release();
+  hang.Release();
+
+  ScanOptions options;
+  options.max_workers = 1;
+  options.collect_children = true;
+  options.child_min_entries = 0;
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0, options);
+
+  // a を読み終えるまで待つ (b/sub で止まっている間に、a の結果は集まる)
+  std::vector<ChildScanResult> children;
+  const auto deadline = std::chrono::steady_clock::now() + kCancelDeadline;
+  while (children.empty() && std::chrono::steady_clock::now() < deadline)
+  {
+    children = job.TakeCompletedChildren();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK_FALSE(job.IsFinished());
+  job.RequestStop();
+  job.Wait();
+  CHECK(job.IsCancelled());
+  // 止めた後も、読み終えていなかった b は返らない
+  for (auto& late : job.TakeCompletedChildren())
+  {
+    children.push_back(std::move(late));
+  }
+
+  REQUIRE(children.size() == 1);
+  const auto key = QueryCacheKey((temp.path() / L"a").wstring());
+  REQUIRE(key);
+  CHECK(children[0].file_id == key->file_id);
+  CHECK(children[0].stats.file_count == 2);
+  CHECK(children[0].stats.total_bytes == 30);
+  CHECK(children[0].stats.is_complete);
+  CHECK_FALSE(children[0].stats.is_partial);
+}

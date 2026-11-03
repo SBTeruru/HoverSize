@@ -355,6 +355,7 @@ void App::OnScanUpdate(uint32_t job_id)
   }
 
   stats_ = scan_->Snapshot();
+  StoreCompletedChildren();
   if (scan_->IsFinished())
   {
     scanning_ = false;
@@ -549,11 +550,15 @@ void App::StartScan()
     trace_scan_request_ = request_seq_;
   }
   scan_stale_ = false;
+  scan_invalidated_keys_.clear();
+  scan_volume_invalidated_ = false;
   scanning_ = true;
   stats_ = {};
   SetTimer(hwnd_, kScanTickTimerId, kScanTickMs, nullptr);
   core::ScanOptions options;
   options.timeout = settings_.scan_timeout();
+  // 読み終えた直下の子フォルダーの結果もキャッシュする (子のキーは親と同じボリュームのシリアル番号 + 子の FileID)
+  options.collect_children = target_->cache_key.has_value();
   scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE, options);
 }
 
@@ -591,6 +596,35 @@ void App::OnCacheInvalidated()
   {
     scan_stale_ = true;
   }
+  // 走査中に中身が変わった子フォルダーの結果もキャッシュしない (子の配下が変われば子のキーも無効化される)
+  if (scan_)
+  {
+    scan_invalidated_keys_.insert(scan_invalidated_keys_.end(), invalidations.keys.begin(), invalidations.keys.end());
+    scan_volume_invalidated_ |= target_key && std::ranges::find(invalidations.volumes, target_key->volume_serial) != invalidations.volumes.end();
+  }
+}
+
+void App::StoreCompletedChildren()
+{
+  if (!scan_ || !target_ || !target_->cache_key)
+  {
+    return;
+  }
+  const uint64_t volume = target_->cache_key->volume_serial;
+  size_t stored = 0;
+  for (core::ChildScanResult& child : scan_->TakeCompletedChildren())
+  {
+    const core::CacheKey key{ volume, child.file_id };
+    if (scan_volume_invalidated_ || std::ranges::find(scan_invalidated_keys_, key) != scan_invalidated_keys_.end())
+    {
+      continue;
+    }
+    stored += cache_.Store(key, child.stats, CacheTtlFor(volume)) ? 1 : 0;
+  }
+  if (stored != 0 && core::trace::Enabled())
+  {
+    core::trace::Write(std::format(L"children #{} stored={}", trace_scan_request_, stored));
+  }
 }
 
 void App::OnMaintenance()
@@ -621,6 +655,8 @@ void App::ClearTarget()
     TraceScanEnded(L"cancelled");
     trace_scan_qpc_ = 0;
   }
+  // 止める前に読み終えていた子フォルダーの結果は残す
+  StoreCompletedChildren();
   // 破棄で停止を要求する (走査スレッドの終了は待たない)
   scan_.reset();
   KillTimer(hwnd_, kScanTickTimerId);

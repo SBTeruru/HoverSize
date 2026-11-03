@@ -62,6 +62,8 @@ private:
   void SetPaused(bool paused);
 
   void StartScan();
+  // 走査で読み終えた直下の子フォルダーの結果をキャッシュする (走査中に中身が変わった子は入れない)
+  void StoreCompletedChildren();
   [[nodiscard]] std::chrono::milliseconds CacheTtlFor(uint64_t volume_serial) const;
   void ClearTarget();
   void ShowOverlay();
@@ -108,6 +110,9 @@ private:
   core::ScanResult stats_;
   bool scanning_ = false;
   bool scan_stale_ = false; // 走査中に中身が変わった (結果をキャッシュしない)
+  // 走査を始めてから無効化されたキーとボリューム (そのキーの子フォルダーの結果はキャッシュしない)
+  std::vector<core::CacheKey> scan_invalidated_keys_;
+  bool scan_volume_invalidated_ = false;
   uint64_t scan_start_tick_ = 0;
 
   // 計測 (--trace のときだけ使う)
