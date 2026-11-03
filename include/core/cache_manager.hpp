@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace hoversize::core
 {
@@ -40,6 +41,8 @@ struct FolderNode
 {
   ScanResult stats;
   uint64_t expire_tick = 0; // この GetTickCount64() を過ぎたら期限切れ (32bit tick は 49.7 日で一周するため使わない)
+  // USN ジャーナルで変更を追跡している間に走査した結果 (以降の変更はすべて無効化で届くので、残っている限り中身と一致する)
+  bool tracked = false;
 };
 
 // TTL 付き LRU キャッシュ。UI スレッドからのみ使う (スレッドセーフではない)。
@@ -60,7 +63,12 @@ public:
   [[nodiscard]] const ScanResult* Peek(const CacheKey& key) const;
   // IsCacheable() でない結果は保存せず false を返す
   bool Store(const CacheKey& key, const ScanResult& stats);
-  bool Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl);
+  // tracked: 変更を追跡している間に走査した結果か (TrackedResults で親の走査に使ってよいか)
+  bool Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl, bool tracked = false);
+
+  // ボリューム上の、変更を追跡している間に最後まで読んだ結果の写し (FileID の昇順。期限切れ・制限時間で打ち切った概算は含めない)。
+  // 親フォルダーの走査で、子フォルダーの配下を読まずに済ませるために使う (ScanOptions::known_children)
+  [[nodiscard]] std::vector<KnownFolder> TrackedResults(uint64_t volume_serial) const;
 
   // 変更のあったフォルダーのエントリを消す (無ければ何もしない)
   void Invalidate(const CacheKey& key);

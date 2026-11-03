@@ -286,7 +286,7 @@ void App::TraceScanEnded(const wchar_t* how) const
 {
   if (core::trace::Enabled() && trace_scan_qpc_ != 0)
   {
-    core::trace::Write(std::format(L"scan #{} {} {:.1f}ms files={} folders={} complete={} partial={}", trace_scan_request_, how, core::trace::ElapsedMs(trace_scan_qpc_, core::trace::Now()), stats_.file_count, stats_.folder_count, stats_.is_complete, stats_.is_partial));
+    core::trace::Write(std::format(L"scan #{} {} {:.1f}ms files={} folders={} complete={} partial={} reused_children={}", trace_scan_request_, how, core::trace::ElapsedMs(trace_scan_qpc_, core::trace::Now()), stats_.file_count, stats_.folder_count, stats_.is_complete, stats_.is_partial, scan_ ? scan_->ReusedChildren() : 0));
   }
 }
 
@@ -364,7 +364,8 @@ void App::OnScanUpdate(uint32_t job_id)
     // 走査中に中身が変わった結果は古いのでキャッシュしない (表示はする。次のホバーで走査し直す)
     if (!scan_stale_ && target_ && target_->cache_key)
     {
-      cache_.Store(*target_->cache_key, stats_, CacheTtlFor(target_->cache_key->volume_serial));
+      const uint64_t volume = target_->cache_key->volume_serial;
+      cache_.Store(*target_->cache_key, stats_, CacheTtlFor(volume), IsTrackedScan(volume));
     }
     TraceScanEnded(L"finished");
     trace_scan_qpc_ = 0;
@@ -559,15 +560,32 @@ void App::StartScan()
   options.timeout = settings_.scan_timeout();
   // 読み終えた直下の子フォルダーの結果もキャッシュする (子のキーは親と同じボリュームのシリアル番号 + 子の FileID)
   options.collect_children = target_->cache_key.has_value();
+  // キャッシュにある子フォルダーの結果を使い、その配下を読まずに済ませる。変更を追跡しているボリュームで、
+  // 追跡中に読んだ結果だけを使う (追跡していなければ、TTL の間に中身が変わっていても気付けないため)。
+  // 写しを渡した後に子の中身が変われば、親の配下の変更として scan_stale_ になり、親の結果はキャッシュしない
+  if (const auto& key = target_->cache_key; key && IsTrackedScan(key->volume_serial))
+  {
+    auto known = cache_.TrackedResults(key->volume_serial);
+    if (!known.empty())
+    {
+      options.known_children = std::make_shared<const std::vector<core::KnownFolder>>(std::move(known));
+    }
+  }
   scan_ = std::make_unique<core::ScanJob>(scan_pool_, target_->path, ++scan_seq_, hwnd_, WM_APP_SCAN_UPDATE, options);
+}
+
+bool App::IsTrackedScan(uint64_t volume_serial) const
+{
+  // 走査を始めた時点で追跡が有効なら、走査中・走査後の変更はすべて通知される。
+  // 追跡できない (FAT・ネットワーク・ジャーナル無効など) か、走査の途中で追跡が始まったなら false
+  const auto since = usn_monitor_->WatchingSince(volume_serial);
+  return since && *since <= scan_start_tick_;
 }
 
 std::chrono::milliseconds App::CacheTtlFor(uint64_t volume_serial) const
 {
-  // 走査を始めた時点で追跡が有効なら、走査中・走査後の変更はすべて通知されるので長い TTL にできる。
-  // 追跡できない (FAT・ネットワーク・ジャーナル無効など) か、走査の途中で追跡が始まったなら短い TTL にする
-  const auto since = usn_monitor_->WatchingSince(volume_serial);
-  if (since && *since <= scan_start_tick_)
+  // 変更を追跡していれば長い TTL にできる (変更があれば無効化される)。そうでなければ短い TTL にする
+  if (IsTrackedScan(volume_serial))
   {
     return settings_.cache_ttl_watched();
   }
@@ -619,7 +637,7 @@ void App::StoreCompletedChildren()
     {
       continue;
     }
-    stored += cache_.Store(key, child.stats, CacheTtlFor(volume)) ? 1 : 0;
+    stored += cache_.Store(key, child.stats, CacheTtlFor(volume), IsTrackedScan(volume)) ? 1 : 0;
   }
   if (stored != 0 && core::trace::Enabled())
   {

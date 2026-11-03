@@ -23,7 +23,8 @@ using namespace hoversize::core;
 namespace
 {
 
-constexpr std::array<ScanOptions, 3> kEngines{ ScanOptions{ false, 1 }, ScanOptions{ true, 1 }, ScanOptions{ true, 0 } };
+// ScanOptions は known_children (shared_ptr) を持つので constexpr にできない
+const std::array<ScanOptions, 3> kEngines{ ScanOptions{ false, 1 }, ScanOptions{ true, 1 }, ScanOptions{ true, 0 } };
 constexpr std::array<const char*, 3> kEngineNames{ "win32_1thread", "native_1thread", "native_parallel" };
 
 ScanPool& BenchPool()

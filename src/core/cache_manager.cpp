@@ -91,13 +91,13 @@ bool CacheManager::Store(const CacheKey& key, const ScanResult& stats)
   return Store(key, stats, std::chrono::milliseconds(default_ttl_ms_));
 }
 
-bool CacheManager::Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl)
+bool CacheManager::Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl, bool tracked)
 {
   if (!IsCacheable(stats))
   {
     return false;
   }
-  const FolderNode node{ stats, GetTickCount64() + static_cast<uint64_t>(ttl.count()) };
+  const FolderNode node{ stats, GetTickCount64() + static_cast<uint64_t>(ttl.count()), tracked };
   if (const auto found = index_.find(key); found != index_.end())
   {
     found->second->node = node;
@@ -165,6 +165,23 @@ void CacheManager::Clear() noexcept
 {
   index_.clear();
   lru_.clear();
+}
+
+std::vector<KnownFolder> CacheManager::TrackedResults(uint64_t volume_serial) const
+{
+  const uint64_t now = GetTickCount64();
+  std::vector<KnownFolder> results;
+  for (const Entry& entry : lru_)
+  {
+    const FolderNode& node = entry.node;
+    if (entry.key.volume_serial != volume_serial || !node.tracked || !node.stats.is_complete || now > node.expire_tick)
+    {
+      continue;
+    }
+    results.push_back(KnownFolder{ entry.key.file_id, node.stats.total_bytes, node.stats.allocated_bytes, node.stats.file_count, node.stats.folder_count, node.stats.is_partial });
+  }
+  std::ranges::sort(results, {}, &KnownFolder::file_id);
+  return results;
 }
 
 bool CacheManager::HasVolume(uint64_t volume_serial) const

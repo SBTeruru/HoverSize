@@ -85,6 +85,9 @@ struct ScanState
   };
   bool collect_children = false;
   uint32_t child_min_entries = 0;
+  // 配下を読まずに値を使える直下の子 (ScanOptions::known_children)。読むだけで変更しない
+  std::shared_ptr<const std::vector<KnownFolder>> known_children;
+  std::atomic<uint32_t> reused_children{ 0 };
   std::unique_ptr<Child[]> children;
   size_t child_count = 0;
   std::mutex completed_mutex;
@@ -613,19 +616,26 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
   std::pmr::vector<Frame> stack(memory);
   // 渡されたタスクが直下の子の配下なら、このタスクの最初のディレクトリが、その子の配下を処理する単位の起点
   stack.emplace_back(first, memory, task.child, task.child >= 0);
+  // ルートの直下で辿る子ディレクトリ (spans) の FileID。子の集計・キャッシュにある子の再利用に使う (ルートのタスクだけが使う)
+  std::vector<std::array<uint8_t, 16>> root_child_ids;
   if (is_root)
   {
-    std::vector<std::array<uint8_t, 16>> child_ids;
+    const bool want_ids = state.collect_children || state.known_children;
     bool child_ids_missing = false;
-    ListDirectory(state, stack.back(), buffer, ListContext{ true, false, -1, state.collect_children ? &child_ids : nullptr, &child_ids_missing }, pool_stop);
-    // 辿る子ディレクトリ (spans) ごとに集計を用意する。FileID が無い FS (FAT 等) では子の結果をキャッシュできないので集めない
-    if (state.collect_children && !child_ids_missing && !child_ids.empty() && child_ids.size() == stack.back().spans.size())
+    ListDirectory(state, stack.back(), buffer, ListContext{ true, false, -1, want_ids ? &root_child_ids : nullptr, &child_ids_missing }, pool_stop);
+    // FileID が無い FS (FAT 等) では子をキーで識別できないので、子の集計も再利用もしない
+    if (child_ids_missing || root_child_ids.size() != stack.back().spans.size())
     {
-      state.child_count = child_ids.size();
+      root_child_ids.clear();
+    }
+    // 辿る子ディレクトリごとに集計を用意する
+    if (state.collect_children && !root_child_ids.empty())
+    {
+      state.child_count = root_child_ids.size();
       state.children = std::make_unique<ScanState::Child[]>(state.child_count);
       for (size_t i = 0; i < state.child_count; ++i)
       {
-        state.children[i].file_id = child_ids[i];
+        state.children[i].file_id = root_child_ids[i];
       }
     }
   }
@@ -652,6 +662,27 @@ void ScanPool::Impl::ProcessTask(Task& task, std::byte* buffer, std::pmr::memory
       }
       stack.pop_back();
       continue;
+    }
+    // ルートの直下の子で、キャッシュにある (中身が変わっていないことが保証できる) ものは、配下を読まずにその値を足す。
+    // 子自身はルートの列挙でフォルダー数に数えてある
+    if (is_root && stack.size() == 1 && state.known_children && !root_child_ids.empty())
+    {
+      const auto& known = *state.known_children;
+      const auto found = std::ranges::lower_bound(known, root_child_ids[top.next], {}, &KnownFolder::file_id);
+      if (found != known.end() && found->file_id == root_child_ids[top.next])
+      {
+        state.total_bytes.fetch_add(found->total_bytes, std::memory_order_relaxed);
+        state.allocated_bytes.fetch_add(found->allocated_bytes, std::memory_order_relaxed);
+        state.file_count.fetch_add(found->file_count, std::memory_order_relaxed);
+        state.folder_count.fetch_add(found->folder_count, std::memory_order_relaxed);
+        if (found->is_partial)
+        {
+          state.partial.store(true, std::memory_order_relaxed);
+        }
+        state.reused_children.fetch_add(1, std::memory_order_relaxed);
+        ++top.next;
+        continue;
+      }
     }
     // ルートの列挙で用意した子の集計があれば、ルートの子ディレクトリは spans の順番がそのまま子の番号になる
     const bool opening_child_root = is_root && stack.size() == 1 && state.children != nullptr;
@@ -840,6 +871,7 @@ ScanJob::ScanJob(ScanPool& pool, std::wstring root, uint32_t job_id, HWND notify
   state_->requested_workers = options.max_workers;
   state_->collect_children = options.collect_children;
   state_->child_min_entries = options.child_min_entries;
+  state_->known_children = options.known_children;
   if (options.timeout.count() > 0)
   {
     state_->deadline = std::chrono::steady_clock::now() + options.timeout;
@@ -908,6 +940,11 @@ std::vector<ChildScanResult> ScanJob::TakeCompletedChildren()
 {
   const std::scoped_lock lock(state_->completed_mutex);
   return std::exchange(state_->completed_children, {});
+}
+
+uint32_t ScanJob::ReusedChildren() const noexcept
+{
+  return state_->reused_children.load(std::memory_order_relaxed);
 }
 
 } // namespace hoversize::core

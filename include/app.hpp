@@ -64,6 +64,8 @@ private:
   void StartScan();
   // 走査で読み終えた直下の子フォルダーの結果をキャッシュする (走査中に中身が変わった子は入れない)
   void StoreCompletedChildren();
+  // 今の走査が、変更を追跡しているボリュームで、追跡を始めた後に始まったか (結果をそのまま信頼できるか)
+  [[nodiscard]] bool IsTrackedScan(uint64_t volume_serial) const;
   [[nodiscard]] std::chrono::milliseconds CacheTtlFor(uint64_t volume_serial) const;
   void ClearTarget();
   void ShowOverlay();

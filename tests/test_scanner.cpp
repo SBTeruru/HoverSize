@@ -665,3 +665,126 @@ TEST_CASE("Children finished before a stop request are kept, the others are not"
   CHECK(children[0].stats.is_complete);
   CHECK_FALSE(children[0].stats.is_partial);
 }
+
+namespace
+{
+
+// 子の結果 (ChildScanResult) を、走査に渡す写し (KnownFolder) にする
+std::shared_ptr<const std::vector<KnownFolder>> ToKnown(const std::vector<ChildScanResult>& children)
+{
+  std::vector<KnownFolder> known;
+  for (const ChildScanResult& child : children)
+  {
+    known.push_back(KnownFolder{ child.file_id, child.stats.total_bytes, child.stats.allocated_bytes, child.stats.file_count, child.stats.folder_count, child.stats.is_partial });
+  }
+  std::ranges::sort(known, {}, &KnownFolder::file_id);
+  return std::make_shared<const std::vector<KnownFolder>>(std::move(known));
+}
+
+} // namespace
+
+TEST_CASE("Reusing cached child results gives the same totals as a full scan", "[scanner][children]")
+{
+  TempDir temp;
+  const auto& root = temp.path();
+  for (int group = 0; group < 6; ++group)
+  {
+    for (int dir = 0; dir < 8; ++dir)
+    {
+      const auto path = root / std::format(L"g{}", group) / std::format(L"d{}", dir);
+      std::filesystem::create_directories(path / L"leaf");
+      CreateSizedFile(path / L"leaf" / L"a.bin", (static_cast<uint64_t>(group) * 100) + static_cast<uint64_t>(dir));
+      CreateSizedFile(path / L"b.bin", 5000);
+    }
+  }
+  CreateSizedFile(root / L"top.bin", 7);
+  const ScanOptions engine = GenerateEngine();
+  CAPTURE(engine.use_native_api, engine.max_workers);
+
+  const ScanResult full = ScanAndWait(root, engine);
+  // 子の結果を集める (アプリでは、これがキャッシュに入る)
+  ScanOptions collect = engine;
+  collect.collect_children = true;
+  collect.child_min_entries = 0;
+  std::vector<ChildScanResult> children;
+  {
+    ScanPool pool(kTestPoolThreads);
+    ScanJob job(pool, root.wstring(), 1, nullptr, 0, collect);
+    job.Wait();
+    children = job.TakeCompletedChildren();
+  }
+  REQUIRE(children.size() == 6);
+
+  SECTION("every child is reused")
+  {
+    ScanOptions reuse = engine;
+    reuse.known_children = ToKnown(children);
+    ScanPool pool(kTestPoolThreads);
+    ScanJob job(pool, root.wstring(), 1, nullptr, 0, reuse);
+    job.Wait();
+    const ScanResult result = job.Snapshot();
+    CHECK(job.ReusedChildren() == 6);
+    CHECK(result.file_count == full.file_count);
+    CHECK(result.folder_count == full.folder_count);
+    CHECK(result.total_bytes == full.total_bytes);
+    CHECK(result.allocated_bytes == full.allocated_bytes);
+    CHECK(result.is_complete);
+    CHECK_FALSE(result.is_partial);
+    // 子フォルダー名は親の列挙で得るので変わらない
+    CHECK(result.child_folder_names.size() == full.child_folder_names.size());
+  }
+
+  SECTION("only some children are reused")
+  {
+    children.resize(2);
+    ScanOptions reuse = engine;
+    reuse.known_children = ToKnown(children);
+    ScanPool pool(kTestPoolThreads);
+    ScanJob job(pool, root.wstring(), 1, nullptr, 0, reuse);
+    job.Wait();
+    const ScanResult result = job.Snapshot();
+    CHECK(job.ReusedChildren() == 2);
+    CHECK(result.file_count == full.file_count);
+    CHECK(result.folder_count == full.folder_count);
+    CHECK(result.total_bytes == full.total_bytes);
+  }
+}
+
+TEST_CASE("A reused child with unreadable items makes the parent partial", "[scanner][children]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"sub");
+  CreateSizedFile(temp.path() / L"sub" / L"a.bin", 10);
+  const auto key = QueryCacheKey((temp.path() / L"sub").wstring());
+  REQUIRE(key);
+
+  ScanOptions options;
+  options.known_children = std::make_shared<const std::vector<KnownFolder>>(std::vector<KnownFolder>{ KnownFolder{ key->file_id, 10, 4096, 1, 0, true } });
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  const ScanResult result = job.Snapshot();
+  CHECK(job.ReusedChildren() == 1);
+  CHECK(result.file_count == 1);
+  CHECK(result.total_bytes == 10);
+  CHECK(result.is_partial);
+  CHECK(result.is_complete);
+}
+
+TEST_CASE("Results of other folders are not reused", "[scanner][children]")
+{
+  TempDir temp;
+  std::filesystem::create_directory(temp.path() / L"sub");
+  CreateSizedFile(temp.path() / L"sub" / L"a.bin", 10);
+
+  ScanOptions options;
+  KnownFolder other;
+  other.file_id.fill(0xFF);
+  other.file_count = 1000;
+  options.known_children = std::make_shared<const std::vector<KnownFolder>>(std::vector<KnownFolder>{ other });
+  ScanPool pool(kTestPoolThreads);
+  ScanJob job(pool, temp.path().wstring(), 1, nullptr, 0, options);
+  job.Wait();
+  CHECK(job.ReusedChildren() == 0);
+  CHECK(job.Snapshot().file_count == 1);
+}

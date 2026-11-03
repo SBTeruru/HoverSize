@@ -29,6 +29,17 @@ struct ScanResult
   bool is_complete = false; // 全サブツリーを最後まで走査した (停止要求・制限時間・プールの破棄で止まったら false)
 };
 
+// 走査を省ける、最後まで読めたフォルダーの結果 (キャッシュの写し。ScanOptions::known_children)
+struct KnownFolder
+{
+  std::array<uint8_t, 16> file_id{};
+  uint64_t total_bytes = 0;
+  uint64_t allocated_bytes = 0;
+  uint32_t file_count = 0;
+  uint32_t folder_count = 0;
+  bool is_partial = false;
+};
+
 struct ScanOptions
 {
   // false にすると NtQueryDirectoryFileEx を使わず GetFileInformationByHandleEx で列挙する (比較・テスト用)。
@@ -46,6 +57,9 @@ struct ScanOptions
   bool collect_children = false;
   // 集める子の大きさの下限 (配下のファイル数 + フォルダー数)。小さい子は読み直してもすぐ終わるので集めない
   uint32_t child_min_entries = 1000;
+  // 直下の子フォルダーのうち、ここに FileID があるものは配下を読まずにその値を足す (file_id の昇順に並べる)。
+  // 中身が変わっていないことが保証できる結果 (変更を追跡しているボリュームで、追跡中に最後まで読んだもの) だけを渡す
+  std::shared_ptr<const std::vector<KnownFolder>> known_children;
 };
 
 // 直下の子フォルダー 1 つ分の、最後まで読み終えた結果 (ScanOptions::collect_children)
@@ -109,6 +123,8 @@ public:
   [[nodiscard]] ScanResult Snapshot() const;
   // 前回の呼び出しより後に読み終えた直下の子フォルダーの結果 (ScanOptions::collect_children)。走査中・終了後・停止後に呼べる
   [[nodiscard]] std::vector<ChildScanResult> TakeCompletedChildren();
+  // 配下を読まずに ScanOptions::known_children の値を使った直下の子の数 (計測用)
+  [[nodiscard]] uint32_t ReusedChildren() const noexcept;
 
 private:
   std::shared_ptr<detail::ScanState> state_;

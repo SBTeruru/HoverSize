@@ -155,6 +155,38 @@ TEST_CASE("CacheManager::Peek ignores expired entries without removing them", "[
   CHECK(cache.PurgeExpired() == 1);
 }
 
+TEST_CASE("CacheManager::TrackedResults returns only results that can be trusted", "[cache]")
+{
+  CacheManager cache(8, std::chrono::seconds(60));
+  CacheKey other_volume = MakeKey(5);
+  other_volume.volume_serial = 2;
+  ScanResult timed_out = MakeStats(4);
+  timed_out.is_complete = false;
+  timed_out.timed_out = true;
+
+  cache.Store(MakeKey(3), MakeStats(3), std::chrono::seconds(60), true);
+  cache.Store(MakeKey(1), MakeStats(1), std::chrono::seconds(60), true);
+  cache.Store(MakeKey(2), MakeStats(2), std::chrono::seconds(60), false); // 追跡していない間の結果
+  cache.Store(MakeKey(4), timed_out, std::chrono::seconds(60), true); // 打ち切った概算
+  cache.Store(other_volume, MakeStats(5), std::chrono::seconds(60), true); // 別のボリューム
+  cache.Store(MakeKey(6), MakeStats(6), std::chrono::milliseconds(1), true); // 期限切れになる
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  const std::vector<KnownFolder> known = cache.TrackedResults(1);
+  REQUIRE(known.size() == 2);
+  // FileID の昇順
+  CHECK(known[0].file_id == MakeKey(1).file_id);
+  CHECK(known[0].total_bytes == 1);
+  CHECK(known[0].allocated_bytes == 2);
+  CHECK(known[0].file_count == 3);
+  CHECK(known[0].folder_count == 1);
+  CHECK(known[1].file_id == MakeKey(3).file_id);
+  // 既定の Store は追跡していない扱い
+  cache.Clear();
+  cache.Store(MakeKey(1), MakeStats(1));
+  CHECK(cache.TrackedResults(1).empty());
+}
+
 TEST_CASE("QueryCacheKey identifies folders by FileID", "[cache]")
 {
   TempDir temp;
