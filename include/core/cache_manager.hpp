@@ -54,6 +54,10 @@ public:
   // ポインターは、次にキャッシュを変更する操作 (Find・Store・Invalidate・InvalidateVolume・PurgeExpired) までしか有効でない。
   // それより長く使う場合は呼び出し側でコピーする
   [[nodiscard]] const ScanResult* Find(const CacheKey& key);
+  // Find と同じだが、LRU の順序を変えず、期限切れのエントリも消さない (nullptr を返すだけ)。
+  // 占有率の分母として親フォルダーの結果を参照するときに使う (参照しただけで親を追い出されにくくしない)。
+  // ポインターの有効期間は Find と同じ
+  [[nodiscard]] const ScanResult* Peek(const CacheKey& key) const;
   // IsCacheable() でない結果は保存せず false を返す
   bool Store(const CacheKey& key, const ScanResult& stats);
   bool Store(const CacheKey& key, const ScanResult& stats, std::chrono::milliseconds ttl);

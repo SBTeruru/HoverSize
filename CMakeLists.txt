@@ -89,6 +89,7 @@ FetchContent_MakeAvailable(nlohmann_json)
 # 走査・キャッシュ・パス取得 (アプリ本体・テスト・ベンチマークで共有する)
 add_library(hoversize_core STATIC
   src/core/cache_manager.cpp
+  src/core/disk_space.cpp
   src/core/file_info.cpp
   src/core/hover_surface.cpp
   src/core/nt_api.cpp

@@ -142,11 +142,33 @@ std::optional<std::wstring> DialogFolderPath(HWND dialog)
   return search.path;
 }
 
+// 占有率 (%) の分母を求めるための情報を設定する。ドライブのルートとルート直下のフォルダーはドライブの容量、
+// それ以外は親フォルダーのキー (UI スレッドでキャッシュから親の結果を引く)。親フォルダーの走査はしない
+void SetUsageBase(HoverTarget& target, const std::wstring& path)
+{
+  const auto root = VolumeRootOf(path);
+  if (!root)
+  {
+    return;
+  }
+  const auto parent = ParentPath(path);
+  target.is_volume_root = SameDirectory(*root, path);
+  target.parent_is_volume_root = !target.is_volume_root && parent && SameDirectory(*root, *parent);
+  if (target.is_volume_root || target.parent_is_volume_root)
+  {
+    target.volume_usage = QueryVolumeUsage(*root);
+  }
+  else if (parent)
+  {
+    target.parent_key = QueryCacheKey(*parent);
+  }
+}
+
 // UIA / COM オブジェクトを保持し、解決スレッド上でだけ使う
 class Resolver
 {
 public:
-  std::optional<HoverTarget> Resolve(POINT pt);
+  std::optional<HoverTarget> Resolve(POINT pt, bool enable_network_drives);
 
 private:
   // 場所ごとに、カーソル下の項目のパス・表示名・矩形 (画面座標) を求める
@@ -183,7 +205,7 @@ private:
   ComPtr<IShellBrowser> last_browser_;
 };
 
-std::optional<HoverTarget> Resolver::Resolve(POINT pt)
+std::optional<HoverTarget> Resolver::Resolve(POINT pt, bool enable_network_drives)
 {
   HWND hit = WindowFromPoint(pt);
   if (!hit)
@@ -226,6 +248,11 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
     target.cache_key = QueryCacheKey(found->path);
     target.display_name = std::move(found->display_name);
     target.is_folder_link = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsFolderLink(found->path);
+    // リンクの値はリンク先のものなので、リンクの置き場所の親やドライブとは比べない
+    if (!target.is_folder_link && (enable_network_drives || !IsNetworkPath(found->path)))
+    {
+      SetUsageBase(target, found->path);
+    }
   }
   else
   {
@@ -722,11 +749,11 @@ PathFetcher::PathFetcher(HWND notify_hwnd, UINT notify_message)
 {
 }
 
-void PathFetcher::Request(POINT pt, uint32_t request_id)
+void PathFetcher::Request(POINT pt, uint32_t request_id, bool enable_network_drives)
 {
   {
     std::scoped_lock lock(mutex_);
-    pending_ = PendingRequest{ pt, request_id };
+    pending_ = PendingRequest{ pt, request_id, enable_network_drives };
   }
   cv_.notify_one();
 }
@@ -761,7 +788,7 @@ void PathFetcher::Run(const std::stop_token& stop)
         pending_.reset();
       }
 
-      FetchResult result{ request.request_id, resolver.Resolve(request.pt) };
+      FetchResult result{ request.request_id, resolver.Resolve(request.pt, request.enable_network_drives) };
       {
         std::scoped_lock lock(mutex_);
         result_ = std::move(result);

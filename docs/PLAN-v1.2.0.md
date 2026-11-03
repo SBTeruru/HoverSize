@@ -167,14 +167,15 @@ struct VolumeUsage
 * [x] リパースタグからリンクかどうかを判定する関数を切り出す (`IsFolderLink`。`SYMLINK`、およびボリュームのマウントポイントでない `MOUNT_POINT` (= ジャンクション) のみ。両者はタグが同じなので、`GetVolumeNameForVolumeMountPointW` が成功するかで見分ける)
 * [x] 解決スレッドで `HoverTarget::is_folder_link` を設定し、`overlay_style.cpp` でタイトルに `(リンク先)` を付ける (ボリュームのマウントポイントは付けない)
 * [x] テスト: ジャンクションはリンク、普通のフォルダー・ファイル・`.lnk`・存在しないパスはリンクでないこと。ディレクトリのシンボリックリンクは開発者モードのときだけ確かめる (この環境では未確認)。ジャンクションは既存のヘルパー `CreateJunction` (`mklink /J`) で作る。タイトルの `(リンク先)` (テストは 82 件)
-* [ ] 実機で、ジャンクションのタイトルに `(リンク先)` が付き、普通のフォルダーには付かないこと
+* [x] 実機で、ジャンクションのタイトルに `(リンク先)` が付き、普通のフォルダーには付かないこと (2026-11-03)
 
 ### Phase 3: ドライブの容量と `Peek`
 
-* [ ] `disk_space.cpp`: `GetVolumePathNameW` によるボリュームのルートの判定と、`GetDiskFreeSpaceExW` による `VolumeUsage` の取得
-* [ ] `PathFetcher::Request` で `enable_network_drives` を渡し、解決スレッドで `volume_usage`・`parent_key`・`is_volume_root`・`parent_is_volume_root` を設定する
-* [ ] `CacheManager::Peek` を追加する
-* [ ] テスト: `Peek` が LRU の順序を変えないこと、期限切れで `nullptr` を返しエントリは残ること。`disk_space` の正常系 (一時フォルダーのドライブで 使用量 ≤ 総容量)・ボリュームのルートの判定・存在しないパス
+* [x] `disk_space.cpp`: `VolumeRootOf` (`GetVolumePathNameW`。末尾は必ず「\」) と `QueryVolumeUsage` (`GetDiskFreeSpaceExW`)
+* [x] `path_util.hpp`: `ParentPath` (ドライブのルートと UNC の共有より上には辿らない)・`SameDirectory` (末尾の「\」と大文字小文字を問わない比較)
+* [x] `PathFetcher::Request` で `enable_network_drives` を渡し、解決スレッドで `volume_usage`・`parent_key`・`is_volume_root`・`parent_is_volume_root` を設定する (`SetUsageBase`)。フォルダーへのリンクでは求めない (値はリンク先のもので、リンクの置き場所の親やドライブと比べても意味がないため)
+* [x] `CacheManager::Peek` を追加する
+* [x] テスト: `Peek` が LRU の順序を変えないこと、期限切れで `nullptr` を返しエントリは残ること。`disk_space` の正常系 (使用量 + 空き = 総容量)・ボリュームのルートの判定・存在しないドライブ。`ParentPath` / `SameDirectory` (テストは 89 件)
 
 ### Phase 4: % の表示
 

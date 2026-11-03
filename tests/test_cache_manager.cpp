@@ -129,6 +129,32 @@ TEST_CASE("CacheManager drops expired entries", "[cache]")
   CHECK(cache.Find(MakeKey(1)) == nullptr);
 }
 
+TEST_CASE("CacheManager::Peek does not change the LRU order", "[cache]")
+{
+  CacheManager cache(2, std::chrono::seconds(60));
+  cache.Store(MakeKey(1), MakeStats(1));
+  cache.Store(MakeKey(2), MakeStats(2));
+  // Find と違い、参照しても最近使ったものにならない -> 次の追加で 1 が追い出される
+  CHECK(hoversize::testing::Unwrap(cache.Peek(MakeKey(1))).total_bytes == 1);
+  CHECK(cache.Peek(MakeKey(3)) == nullptr);
+  cache.Store(MakeKey(3), MakeStats(3));
+
+  CHECK(cache.Peek(MakeKey(1)) == nullptr);
+  CHECK(cache.Peek(MakeKey(2)) != nullptr);
+  CHECK(cache.Peek(MakeKey(3)) != nullptr);
+}
+
+TEST_CASE("CacheManager::Peek ignores expired entries without removing them", "[cache]")
+{
+  CacheManager cache(4, std::chrono::milliseconds(1));
+  cache.Store(MakeKey(1), MakeStats(1));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(cache.Peek(MakeKey(1)) == nullptr);
+  // const なので消さない (消すのは Find と PurgeExpired)
+  CHECK(cache.size() == 1);
+  CHECK(cache.PurgeExpired() == 1);
+}
+
 TEST_CASE("QueryCacheKey identifies folders by FileID", "[cache]")
 {
   TempDir temp;

@@ -76,6 +76,16 @@ const ScanResult* CacheManager::Find(const CacheKey& key)
   return &entry->node.stats;
 }
 
+const ScanResult* CacheManager::Peek(const CacheKey& key) const
+{
+  const auto found = index_.find(key);
+  if (found == index_.end() || GetTickCount64() > found->second->node.expire_tick)
+  {
+    return nullptr;
+  }
+  return &found->second->node.stats;
+}
+
 bool CacheManager::Store(const CacheKey& key, const ScanResult& stats)
 {
   return Store(key, stats, std::chrono::milliseconds(default_ttl_ms_));

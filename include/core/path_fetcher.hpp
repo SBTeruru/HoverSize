@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/cache_manager.hpp"
+#include "core/disk_space.hpp"
 #include "core/file_info.hpp"
 
 #include <windows.h>
@@ -27,6 +28,12 @@ struct HoverTarget
   bool is_folder_link = false; // フォルダーへのリンク (シンボリックリンク・ジャンクション)。走査はリンク先に対して行う
   std::optional<CacheKey> cache_key; // フォルダーのみ。取得できないファイルシステムでは nullopt
   std::optional<FileInfo> file; // ファイルのときのメタデータ (フォルダーなら nullopt)
+
+  // 占有率 (%) の分母を求めるための情報 (フォルダーのみ。リンクと、enable_network_drives = false のネットワーク上のフォルダーでは求めない)
+  bool is_volume_root = false; // ドライブのルート (C:\ やフォルダーにマウントしたボリュームのルート)
+  bool parent_is_volume_root = false; // ルート直下のフォルダー (例: C:\Program Files)
+  std::optional<VolumeUsage> volume_usage; // ドライブのルート・ルート直下のフォルダーのときだけ
+  std::optional<CacheKey> parent_key; // それ以外のフォルダーの親フォルダー (キャッシュから親の結果を引く)
 };
 
 struct FetchResult
@@ -47,8 +54,9 @@ public:
   PathFetcher(const PathFetcher&) = delete;
   PathFetcher& operator=(const PathFetcher&) = delete;
 
-  // 未処理の要求は新しい要求で上書きされる
-  void Request(POINT pt, uint32_t request_id);
+  // 未処理の要求は新しい要求で上書きされる。
+  // enable_network_drives が false なら、ネットワーク上のフォルダーではドライブの容量と親のキーを取得しない (応答の遅いサーバーに問い合わせない)
+  void Request(POINT pt, uint32_t request_id, bool enable_network_drives);
   std::optional<FetchResult> TakeResult();
 
 private:
@@ -56,6 +64,7 @@ private:
   {
     POINT pt;
     uint32_t request_id;
+    bool enable_network_drives;
   };
 
   void Run(const std::stop_token& stop);

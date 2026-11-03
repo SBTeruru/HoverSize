@@ -265,7 +265,7 @@ void App::OnDebounceElapsed()
   {
     return; // 一時停止中、または同じ項目の上で止まっただけ
   }
-  fetcher_->Request(cursor_, ++request_seq_);
+  fetcher_->Request(cursor_, ++request_seq_, settings_.enable_network_drives);
 }
 
 void App::OnPathResolved()

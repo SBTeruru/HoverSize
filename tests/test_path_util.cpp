@@ -30,6 +30,31 @@ TEST_CASE("SamePath ignores case", "[path_util]")
   CHECK_FALSE(SamePath(L"C:\\Users\\Foo", L"C:\\Users\\Foo2"));
 }
 
+TEST_CASE("SameDirectory ignores a trailing separator and case", "[path_util]")
+{
+  CHECK(SameDirectory(L"C:\\", L"C:"));
+  CHECK(SameDirectory(L"C:\\Program Files\\", L"c:\\program files"));
+  CHECK(SameDirectory(L"\\\\server\\share\\", L"\\\\server\\share"));
+  CHECK_FALSE(SameDirectory(L"C:\\", L"D:\\"));
+  CHECK_FALSE(SameDirectory(L"C:\\foo", L"C:\\foo\\bar"));
+}
+
+TEST_CASE("ParentPath stops at the drive root and the UNC share", "[path_util]")
+{
+  CHECK(ParentPath(L"C:\\foo\\bar") == L"C:\\foo");
+  CHECK(ParentPath(L"C:\\foo\\bar\\") == L"C:\\foo");
+  // ドライブのルートは「\」付き
+  CHECK(ParentPath(L"C:\\Program Files") == L"C:\\");
+  CHECK_FALSE(ParentPath(L"C:\\").has_value());
+  CHECK_FALSE(ParentPath(L"C:").has_value());
+  CHECK(ParentPath(L"\\\\server\\share\\dir\\sub") == L"\\\\server\\share\\dir");
+  CHECK(ParentPath(L"\\\\server\\share\\dir") == L"\\\\server\\share");
+  CHECK_FALSE(ParentPath(L"\\\\server\\share").has_value());
+  CHECK_FALSE(ParentPath(L"\\\\server\\share\\").has_value());
+  CHECK_FALSE(ParentPath(L"relative").has_value());
+  CHECK_FALSE(ParentPath(L"").has_value());
+}
+
 TEST_CASE("IsNetworkPath detects UNC paths", "[path_util]")
 {
   CHECK(IsNetworkPath(L"\\\\server\\share\\dir"));
