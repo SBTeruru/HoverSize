@@ -105,6 +105,9 @@ private:
   bool maintenance_timer_ = false;
 
   POINT cursor_{};
+  // 待機 (debounce_ms) を始めた位置と、そこから「止まっている」とみなす範囲 (Windows のホバー判定の設定)
+  POINT hover_anchor_{};
+  SIZE hover_area_{};
   uint32_t request_seq_ = 0;
 
   // 現在ホバー中の項目と、その集計状態

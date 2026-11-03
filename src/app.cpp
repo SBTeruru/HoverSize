@@ -1,5 +1,6 @@
 #include "app.hpp"
 
+#include "core/hover_surface.hpp"
 #include "core/path_util.hpp"
 #include "core/startup.hpp"
 #include "core/trace.hpp"
@@ -236,19 +237,34 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
 
 void App::RestartDebounceTimer()
 {
-  // 同じ ID で SetTimer し直すとタイマーがリセットされる (= 静止してから debounce_ms 後に発火)
+  // 今のカーソル位置を起点にする。範囲は Windows のホバー判定の設定を使う (コントロールパネル等で変えられるので毎回読む)
+  hover_anchor_ = cursor_;
+  UINT width = 0;
+  UINT height = 0;
+  SystemParametersInfoW(SPI_GETMOUSEHOVERWIDTH, 0, &width, 0);
+  SystemParametersInfoW(SPI_GETMOUSEHOVERHEIGHT, 0, &height, 0);
+  hover_area_ = SIZE{ static_cast<LONG>(width), static_cast<LONG>(height) };
+  // 同じ ID で SetTimer し直すとタイマーがリセットされる (= 起点の近くにとどまってから debounce_ms 後に発火)
   SetTimer(hwnd_, kDebounceTimerId, settings_.debounce_ms, nullptr);
 }
 
 void App::OnCursorMoved(POINT pt)
 {
   cursor_ = pt;
-  RestartDebounceTimer();
+  // Windows 標準のホバー判定と同じく、待機を始めた位置 (起点) から小さな範囲の中の動きは「止まっている」とみなし、
+  // 待機をやり直さない。1 ピクセルの動きでもやり直していたときは、詳細表示の行をゆっくりなぞると、
+  // HoverSize が出る前にエクスプローラー標準のツールチップ (同じ範囲で判定し、待機は 400 ms 程度) が出ていた。
+  // 範囲は起点に固定する (カーソルに合わせて動かすと、ゆっくり動かし続けるだけで範囲から出られなくなる)
+  if (!core::IsWithinHoverArea(hover_anchor_, pt, hover_area_))
+  {
+    RestartDebounceTimer();
+  }
 
-  // 項目から外れたら表示を消し、走査も打ち切る
+  // 項目から外れたら表示を消し、走査も打ち切る。範囲の中で隣の項目へ移った場合も、そこで待機をやり直す
   if (target_ && !PtInRect(&target_->item_rect, pt))
   {
     ClearTarget();
+    RestartDebounceTimer();
   }
 }
 

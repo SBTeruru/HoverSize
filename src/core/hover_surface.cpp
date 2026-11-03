@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iterator>
 
 namespace hoversize::core
@@ -142,6 +143,14 @@ std::optional<std::wstring> PickCandidate(std::span<const std::wstring> candidat
     }
   }
   return found;
+}
+
+bool IsWithinHoverArea(POINT anchor, POINT pt, SIZE hover_size) noexcept
+{
+  // 64bit で計算する (画面座標の差の 2 倍でもあふれないように)
+  const int64_t dx = static_cast<int64_t>(pt.x) - anchor.x;
+  const int64_t dy = static_cast<int64_t>(pt.y) - anchor.y;
+  return std::abs(dx) * 2 <= hover_size.cx && std::abs(dy) * 2 <= hover_size.cy;
 }
 
 std::optional<int> ParseItemStatusIndex(std::wstring_view item_status)

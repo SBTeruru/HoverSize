@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <climits>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -148,6 +149,23 @@ TEST_CASE("PickCandidate uses the shown name, then the type", "[hover_surface]")
     CHECK(PickCandidate(twins, L"twin", ShellTypeName(txt.wstring())) == txt.wstring());
     CHECK_FALSE(PickCandidate(twins, L"twin", std::nullopt).has_value());
   }
+}
+
+TEST_CASE("IsWithinHoverArea treats small moves around the anchor as resting", "[hover_surface]")
+{
+  constexpr POINT kAnchor{ 100, 200 };
+  constexpr SIZE kArea{ 4, 4 }; // Windows の既定 (SPI_GETMOUSEHOVERWIDTH / HEIGHT)
+  CHECK(IsWithinHoverArea(kAnchor, kAnchor, kArea));
+  // 中心から幅・高さの半分 (2 ピクセル) までは止まっているとみなす
+  CHECK(IsWithinHoverArea(kAnchor, POINT{ 102, 198 }, kArea));
+  CHECK(IsWithinHoverArea(kAnchor, POINT{ 98, 202 }, kArea));
+  CHECK_FALSE(IsWithinHoverArea(kAnchor, POINT{ 103, 200 }, kArea));
+  CHECK_FALSE(IsWithinHoverArea(kAnchor, POINT{ 100, 197 }, kArea));
+  // 範囲が 0 なら、同じ位置だけ
+  CHECK(IsWithinHoverArea(kAnchor, kAnchor, SIZE{ 0, 0 }));
+  CHECK_FALSE(IsWithinHoverArea(kAnchor, POINT{ 101, 200 }, SIZE{ 0, 0 }));
+  // 画面座標の両端どうしでもあふれない
+  CHECK_FALSE(IsWithinHoverArea(POINT{ LONG_MIN / 2, 0 }, POINT{ LONG_MAX / 2, 0 }, kArea));
 }
 
 TEST_CASE("ParseItemStatusIndex reads the position regardless of the UI language", "[hover_surface]")

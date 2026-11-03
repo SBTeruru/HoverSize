@@ -1,5 +1,7 @@
 #pragma once
 
+#include <windows.h>
+
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -38,6 +40,11 @@ std::vector<std::wstring> FindCandidates(const std::vector<std::wstring>& folder
 // 2. それでも複数なら、type_name (エクスプローラーの「種類」列の値) と種類名 (ShellTypeName) が一致するものに絞る
 // 1 つに決まらなければ nullopt (違う項目のサイズを出すよりは何も出さない)
 std::optional<std::wstring> PickCandidate(std::span<const std::wstring> candidates, const std::wstring& display_name, const std::optional<std::wstring>& type_name);
+
+// Windows 標準のホバー判定 (TrackMouseEvent の TME_HOVER) と同じく、pt が anchor を中心とする hover_size の矩形の中にあるか。
+// 中にあるあいだの動きは「止まっている」とみなす (手ぶれやゆっくりした動きで待機をやり直さない)。
+// hover_size は SPI_GETMOUSEHOVERWIDTH / HEIGHT (既定 4×4 ピクセル)。0 なら anchor と同じ位置のときだけ true
+bool IsWithinHoverArea(POINT anchor, POINT pt, SIZE hover_size) noexcept;
 
 // UIA の ItemStatus (例: 「項目 8 / 12」「Item 8 of 12」) から、ビュー内の通し番号 (0 から) を取り出す。
 // グループで表示していても通し番号 (AutomationId はグループ内の番号になるので使わない)。
