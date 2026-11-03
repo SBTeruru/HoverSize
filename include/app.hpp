@@ -66,6 +66,8 @@ private:
   void ClearTarget();
   void ShowOverlay();
   [[nodiscard]] ui::OverlayContent BuildContent() const;
+  // 占有率 (%) の分母 (ドライブのルートなら使用量の行) を content に設定する
+  void SetShareBase(const core::HoverTarget& target, ui::OverlayContent& content) const;
   void RestartDebounceTimer();
 
   bool InstallMouseHook();

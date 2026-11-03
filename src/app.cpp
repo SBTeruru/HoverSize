@@ -613,7 +613,43 @@ ui::OverlayContent App::BuildContent() const
   content.stats = stats_;
   content.scanning = scanning_;
   content.scan_elapsed_ms = scanning_ ? GetTickCount64() - scan_start_tick_ : 0;
+  if (target_ && !target_->file)
+  {
+    SetShareBase(*target_, content);
+  }
   return content;
+}
+
+void App::SetShareBase(const core::HoverTarget& target, ui::OverlayContent& content) const
+{
+  if (target.is_volume_root)
+  {
+    content.volume_usage = target.volume_usage;
+    return;
+  }
+  // ルート直下のフォルダーは、ルートを走査した結果があってもドライブの使用量と比べる (分母がその時々で変わらないように)
+  if (target.parent_is_volume_root)
+  {
+    if (target.volume_usage)
+    {
+      content.share_base_bytes = target.volume_usage->used_bytes;
+      content.share_base = ui::OverlayContent::ShareBase::kVolumeUsage;
+    }
+    return;
+  }
+  // 親フォルダーの走査はしない。キャッシュにある、最後まで読めた結果だけを使う
+  // (概算の親と比べると 100% を超えることがある。別のボリュームの親 (マウントポイントの中) とは比べない)。
+  // 表示を更新するたびに引き直す (無効化で消えた親は使わない)
+  if (!target.parent_key || !target.cache_key || target.parent_key->volume_serial != target.cache_key->volume_serial)
+  {
+    return;
+  }
+  const core::ScanResult* parent = cache_.Peek(*target.parent_key);
+  if (parent && parent->is_complete && !parent->is_partial)
+  {
+    content.share_base_bytes = parent->allocated_bytes;
+    content.share_base = ui::OverlayContent::ShareBase::kParentFolder;
+  }
 }
 
 bool App::InstallMouseHook()

@@ -125,6 +125,22 @@ std::optional<std::wstring> FormatFileType(const core::FileInfo& file)
   return std::nullopt;
 }
 
+// 例: 「16.9%」。エクスプローラーのサイズ表示と同じく端数は切り捨てる (100% は丸めで出さない)。
+// 0 より大きく 0.1% 未満は「< 0.1%」(0.0% と書くと空のように見えるため)
+std::wstring FormatPercent(uint64_t part, uint64_t whole)
+{
+  if (part == 0)
+  {
+    return L"0%";
+  }
+  const double tenths = std::floor(static_cast<double>(part) * 1000.0 / static_cast<double>(whole));
+  if (tenths < 1.0)
+  {
+    return L"< 0.1%";
+  }
+  return std::format(L"{:.1f}%", tenths / 10.0);
+}
+
 bool UsesLightTheme()
 {
   DWORD value = 1;
@@ -178,7 +194,17 @@ std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
   // 走査中の値には「…」(まだ増える) を付ける。走査を終えた値でも、制限時間で打ち切った・読めない項目があった概算には
   // 「+」(実際はこれ以上ある) を付ける。どちらの理由かは状態の行で示す
   const wchar_t* more = content.scanning ? L"…" : (stats.timed_out || stats.is_partial) ? L"+" : L"";
+  if (const auto& usage = content.volume_usage; usage && usage->total_bytes > 0)
+  {
+    lines.push_back({ std::format(L"使用量: {} / {} ({})", FormatSize(usage->used_bytes), FormatSize(usage->total_bytes), FormatPercent(usage->used_bytes, usage->total_bytes)), LineStyle::kBody });
+  }
   lines.push_back({ std::format(L"サイズ: {}{} (ディスク上 {}{})", FormatSize(stats.total_bytes), more, FormatSize(stats.allocated_bytes), more), LineStyle::kBody });
+  // 分母より大きい (親のキャッシュが子より古い・使用量を取った後でファイルが減った等) ときは、意味のない値になるので出さない
+  if (const auto& base = content.share_base_bytes; base && *base > 0 && stats.allocated_bytes <= *base)
+  {
+    const wchar_t* of = content.share_base == OverlayContent::ShareBase::kVolumeUsage ? L"ドライブ使用量の" : L"親フォルダーの";
+    lines.push_back({ std::format(L"{} {}{}", of, FormatPercent(stats.allocated_bytes, *base), more), LineStyle::kSub });
+  }
   if (!stats.child_folder_names.empty())
   {
     lines.push_back({ FormatChildFolders(stats), LineStyle::kSub });

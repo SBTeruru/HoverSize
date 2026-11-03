@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/disk_space.hpp"
 #include "core/file_info.hpp"
 #include "core/scanner.hpp"
 
@@ -21,6 +22,17 @@ struct OverlayContent
   core::ScanResult stats;
   bool scanning = false;
   uint64_t scan_elapsed_ms = 0; // 走査を始めてからの時間 (走査中のみ)
+
+  // ドライブのルートのとき、そのドライブの使用量・総容量 (「使用量: 699 GB / 951 GB (73.5%)」)
+  std::optional<core::VolumeUsage> volume_usage;
+  // 占有率 (%) の分母 (割り当て単位で数えたバイト数)。分子は stats.allocated_bytes。分母が無ければ % を出さない
+  enum class ShareBase : uint8_t
+  {
+    kParentFolder, // 親フォルダーのディスク上のサイズ (キャッシュにある完了済みの結果)
+    kVolumeUsage, // ドライブの使用量 (ルート直下のフォルダー)
+  };
+  std::optional<uint64_t> share_base_bytes;
+  ShareBase share_base = ShareBase::kParentFolder;
 };
 
 // クリックを透過する枠なしツールチップ。内容が変わったときだけ描画する
