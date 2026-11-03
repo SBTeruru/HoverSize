@@ -64,6 +64,26 @@ vtune -report hotspots -r vtune-result -source-object "function=hoversize::core:
 
 `/DEBUG` で既定から外れる `/OPT:REF` と `/OPT:ICF` は明示しているので、exe の最適化は PDB を出さない場合と同じです。また `/PDBALTPATH:%_PDB%` で、exe に記録する PDB のパスをファイル名 (`HoverSize.pdb`) だけにしています (配布する exe にビルド環境の絶対パスを残さないため)。VTune やデバッガーには、PDB を exe と同じフォルダーに置くか、シンボルパスで場所を指定してください。
 
+## 計測 (--trace)
+
+起動引数 `--trace` を付けると、ホバーするたびに次の行を `%TEMP%\HoverSize-trace.log` に追記します。付けなければ何も書かず、時間も取りません。
+
+```
+18:17:14.595 resolve #17 surface=file_list by=name total=7.84ms calls=3 | uia=2.78ms/2 folder=0.22ms/1 name=4.28ms/0 hit=0.12ms/0 target=0.43ms/0 -> C:\code\cpp\c.cpp
+18:17:14.597 show #17 file after=10.35ms
+18:45:08.617 scan #51 finished 2.7ms files=52116 folders=6593 complete=true partial=false reused_children=21
+18:33:42.388 children #7 stored=4
+```
+
+| 行 | 内容 |
+| :--- | :--- |
+| `resolve` | パス取得。場所 (`surface`)、ファイル一覧で項目をどう特定したか (`by=name`: 名前 / `view`: ビューの番号 / `fallback`: 表示名・「種類」列で絞り込み)、段階ごとの `時間/Explorer への呼び出し回数` |
+| `show` | 要求から表示までの時間と、表示の仕方 (`cache` / `scan` / `file` / `same`) |
+| `scan` | 走査の時間と結果 (`finished` / `cancelled`)、キャッシュから再利用した直下の子の数 |
+| `children` | 走査中にキャッシュした直下の子フォルダーの数 |
+
+Explorer への呼び出しは、プロセス間呼び出しを行う箇所を `trace::Counted` で包んで数えています。新しく Explorer を呼び出す処理を足したときも、同じように包んでください。
+
 ## CI
 
 [.github/workflows/ci.yml](../.github/workflows/ci.yml) で、`main` への push とプルリクエストのたびに Windows (MSVC) で次の 3 構成をビルドし、単体テストを実行します (自前のコードの警告はエラー)。
