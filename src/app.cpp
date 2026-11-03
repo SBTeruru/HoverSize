@@ -609,6 +609,7 @@ ui::OverlayContent App::BuildContent() const
   ui::OverlayContent content;
   content.title = target_ ? target_->display_name : std::wstring();
   content.file = target_ ? target_->file : std::nullopt;
+  content.is_folder_link = target_ && target_->is_folder_link;
   content.stats = stats_;
   content.scanning = scanning_;
   content.scan_elapsed_ms = scanning_ ? GetTickCount64() - scan_start_tick_ : 0;

@@ -42,11 +42,23 @@ TEST_CASE("A complete folder shows exact values without a marker", "[overlay]")
   content.stats.is_complete = true;
   const auto lines = ui::BuildOverlayLines(content);
   REQUIRE(lines.size() == 3);
+  CHECK(lines[0].text == L"folder");
   for (size_t i = 1; i < lines.size(); ++i)
   {
     CHECK_FALSE(Contains(lines[i].text, L"+"));
     CHECK_FALSE(Contains(lines[i].text, L"…"));
   }
+}
+
+TEST_CASE("A folder link says that the values are of the link target", "[overlay]")
+{
+  ui::OverlayContent content = MakeFolder();
+  content.stats.is_complete = true;
+  content.is_folder_link = true;
+  const auto lines = ui::BuildOverlayLines(content);
+  REQUIRE_FALSE(lines.empty());
+  CHECK(lines[0].text == L"folder (リンク先)");
+  CHECK(lines[0].style == ui::LineStyle::kTitle);
 }
 
 TEST_CASE("A scanning folder shows an ellipsis and the elapsed time", "[overlay]")

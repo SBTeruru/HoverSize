@@ -156,7 +156,8 @@ COLORREF LineColor(const Palette& palette, LineStyle style) noexcept
 std::vector<OverlayLine> BuildOverlayLines(const OverlayContent& content)
 {
   std::vector<OverlayLine> lines;
-  lines.push_back({ content.title, LineStyle::kTitle });
+  // リンクの値はリンク先のもの (エクスプローラーのリンク自体の表示とは違う) なので、タイトルで示す
+  lines.push_back({ content.is_folder_link ? content.title + L" (リンク先)" : content.title, LineStyle::kTitle });
 
   if (content.file)
   {

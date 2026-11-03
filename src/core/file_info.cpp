@@ -4,6 +4,7 @@
 
 #include <shellapi.h>
 
+#include <array>
 #include <string_view>
 
 namespace hoversize::core
@@ -88,6 +89,41 @@ std::wstring ShellTypeName(const std::wstring& path)
     return {};
   }
   return shell_info.szTypeName;
+}
+
+bool IsFolderLink(const std::wstring& path)
+{
+  const std::wstring extended = ToExtendedLengthPath(path);
+  const DWORD attributes = GetFileAttributesW(extended.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+  {
+    return false;
+  }
+
+  // リンク先ではなくリパースポイント自体を開いて、タグを読む
+  HANDLE handle = CreateFileW(extended.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (handle == INVALID_HANDLE_VALUE)
+  {
+    return false;
+  }
+  FILE_ATTRIBUTE_TAG_INFO tag{};
+  const BOOL ok = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag));
+  CloseHandle(handle);
+  if (!ok)
+  {
+    return false;
+  }
+  if (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK)
+  {
+    return true;
+  }
+  if (tag.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
+  {
+    return false;
+  }
+  // ジャンクションとボリュームのマウントポイントは同じタグ。ボリューム名を引けるのはマウントポイントだけ
+  std::array<wchar_t, MAX_PATH> volume{};
+  return !GetVolumeNameForVolumeMountPointW(JoinPath(path, L"").c_str(), volume.data(), static_cast<DWORD>(volume.size()));
 }
 
 std::wstring ShellDisplayName(const std::wstring& path)

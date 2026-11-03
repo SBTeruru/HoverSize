@@ -33,6 +33,11 @@ std::vector<std::wstring> FindFilesByStem(const std::wstring& folder, const std:
 // ファイルの中身は読まない (属性と拡張子から引く)。取得できなければ空
 std::wstring ShellTypeName(const std::wstring& path);
 
+// フォルダーへのリンク (ディレクトリのシンボリックリンク・ジャンクション) か。走査はリンク先に対して行われる。
+// ボリュームのマウントポイント (ドライブをフォルダーにマウントしたもの) と、OneDrive などのクラウドファイル・
+// 重複除去などそれ以外のリパースポイントは、普通のフォルダーとして扱う (false)
+bool IsFolderLink(const std::wstring& path);
+
 // エクスプローラーに表示される名前 (拡張子の表示設定・常に拡張子を隠す種類 (.lnk 等)・desktop.ini による名前を反映する)。
 // 取得できなければ空
 std::wstring ShellDisplayName(const std::wstring& path);

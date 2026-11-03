@@ -17,6 +17,7 @@ struct OverlayContent
 {
   std::wstring title;
   std::optional<core::FileInfo> file; // ファイルなら設定する (以下のフォルダー用の値は使わない)
+  bool is_folder_link = false; // フォルダーへのリンク (値はリンク先のもの)
   core::ScanResult stats;
   bool scanning = false;
   uint64_t scan_elapsed_ms = 0; // 走査を始めてからの時間 (走査中のみ)

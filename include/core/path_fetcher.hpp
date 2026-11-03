@@ -24,6 +24,7 @@ struct HoverTarget
   RECT item_rect{}; // 項目の画面座標上の矩形 (物理ピクセル)
   HWND explorer_window = nullptr; // 項目を表示しているトップレベルウィンドウ (エクスプローラー・デスクトップ・ダイアログ)
   bool on_network = false; // ネットワークドライブ上にある
+  bool is_folder_link = false; // フォルダーへのリンク (シンボリックリンク・ジャンクション)。走査はリンク先に対して行う
   std::optional<CacheKey> cache_key; // フォルダーのみ。取得できないファイルシステムでは nullopt
   std::optional<FileInfo> file; // ファイルのときのメタデータ (フォルダーなら nullopt)
 };

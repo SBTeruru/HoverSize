@@ -10,6 +10,7 @@
 #include <vector>
 
 using namespace hoversize::core;
+using hoversize::testing::CreateJunction;
 using hoversize::testing::CreateSizedFile;
 using hoversize::testing::TempDir;
 
@@ -111,6 +112,31 @@ TEST_CASE("ShellTypeName tells folders and shortcuts apart", "[file_info]")
   CHECK(folder != shortcut);
   CHECK(shortcut != text);
   CHECK(ShellTypeName((dir / L"missing.txt").wstring()).empty());
+}
+
+TEST_CASE("IsFolderLink detects junctions and directory symbolic links", "[file_info]")
+{
+  TempDir temp;
+  const auto target = temp.path() / L"target";
+  std::filesystem::create_directory(target);
+  CreateSizedFile(target / L"file.bin", 1);
+  CreateJunction(temp.path() / L"junction", target);
+  CreateSizedFile(temp.path() / L"file.txt", 1);
+
+  CHECK(IsFolderLink((temp.path() / L"junction").wstring()));
+  CHECK_FALSE(IsFolderLink(target.wstring()));
+  CHECK_FALSE(IsFolderLink((temp.path() / L"file.txt").wstring()));
+  CHECK_FALSE(IsFolderLink((temp.path() / L"missing").wstring()));
+  // ショートカット (.lnk) はリパースポイントではない
+  CreateSizedFile(temp.path() / L"target.lnk", 1);
+  CHECK_FALSE(IsFolderLink((temp.path() / L"target.lnk").wstring()));
+
+  // ディレクトリのシンボリックリンクは、開発者モードでないと作れない (作れたときだけ確かめる)
+  const auto symlink = temp.path() / L"symlink";
+  if (CreateSymbolicLinkW(symlink.c_str(), target.c_str(), SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+  {
+    CHECK(IsFolderLink(symlink.wstring()));
+  }
 }
 
 TEST_CASE("ShellDisplayName always hides the extension of a shortcut", "[file_info]")

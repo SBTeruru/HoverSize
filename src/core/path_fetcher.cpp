@@ -220,10 +220,12 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt)
   }
 
   HoverTarget target;
-  if (GetAttributes(found->path) & FILE_ATTRIBUTE_DIRECTORY)
+  if (const DWORD attributes = GetAttributes(found->path); attributes & FILE_ATTRIBUTE_DIRECTORY)
   {
+    // リンクはリンク先のキーになる (リンク先のフォルダーと結果を共有する)
     target.cache_key = QueryCacheKey(found->path);
     target.display_name = std::move(found->display_name);
+    target.is_folder_link = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsFolderLink(found->path);
   }
   else
   {
