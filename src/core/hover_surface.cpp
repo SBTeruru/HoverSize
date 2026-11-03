@@ -144,22 +144,7 @@ std::optional<std::wstring> PickCandidate(std::span<const std::wstring> candidat
   return found;
 }
 
-std::optional<int> ParseViewIndex(std::wstring_view automation_id)
-{
-  // 先頭の 0 は付かない。int に収まる桁数まで
-  if (automation_id.empty() || automation_id.size() > 9 || !std::ranges::all_of(automation_id, [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
-  {
-    return std::nullopt;
-  }
-  int index = 0;
-  for (const wchar_t c : automation_id)
-  {
-    index = index * 10 + (c - L'0');
-  }
-  return index;
-}
-
-std::optional<int> ParseItemStatusIndex(std::wstring_view item_status, int item_count)
+std::optional<int> ParseItemStatusIndex(std::wstring_view item_status)
 {
   std::vector<int> numbers;
   for (size_t i = 0; i < item_status.size();)
@@ -169,38 +154,26 @@ std::optional<int> ParseItemStatusIndex(std::wstring_view item_status, int item_
       ++i;
       continue;
     }
+    // int に収まる桁数まで
     const size_t begin = i;
-    while (i < item_status.size() && item_status[i] >= L'0' && item_status[i] <= L'9')
+    int number = 0;
+    for (; i < item_status.size() && item_status[i] >= L'0' && item_status[i] <= L'9'; ++i)
     {
-      ++i;
+      if (i - begin >= 9)
+      {
+        return std::nullopt;
+      }
+      number = number * 10 + (item_status[i] - L'0');
     }
-    auto number = ParseViewIndex(item_status.substr(begin, i - begin));
-    if (!number)
-    {
-      return std::nullopt;
-    }
-    numbers.push_back(*number);
+    numbers.push_back(number);
   }
-  if (numbers.size() != 2 || item_count <= 0)
+  if (numbers.size() != 2)
   {
     return std::nullopt;
   }
-
-  // 「項目 N / M」「Item N of M」のどちらの順でも、総数と一致しない方が N
-  int position = 0;
-  if (numbers[1] == item_count)
-  {
-    position = numbers[0];
-  }
-  else if (numbers[0] == item_count)
-  {
-    position = numbers[1];
-  }
-  else
-  {
-    return std::nullopt;
-  }
-  if (position < 1 || position > item_count)
+  // 「項目 N / M」「Item N of M」のどちらの順でも、位置 N は総数 M 以下なので小さいほう
+  const int position = std::min(numbers[0], numbers[1]);
+  if (position < 1)
   {
     return std::nullopt;
   }

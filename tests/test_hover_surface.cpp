@@ -150,35 +150,22 @@ TEST_CASE("PickCandidate uses the shown name, then the type", "[hover_surface]")
   }
 }
 
-TEST_CASE("ParseViewIndex reads the item number of the Explorer file list", "[hover_surface]")
-{
-  CHECK(ParseViewIndex(L"0") == 0);
-  CHECK(ParseViewIndex(L"6") == 6);
-  CHECK(ParseViewIndex(L"123456789") == 123456789);
-  CHECK_FALSE(ParseViewIndex(L"").has_value());
-  CHECK_FALSE(ParseViewIndex(L"-1").has_value());
-  CHECK_FALSE(ParseViewIndex(L"ListViewItem-3").has_value());
-  CHECK_FALSE(ParseViewIndex(L"System.ItemNameDisplay").has_value());
-  // int に収まらない桁数
-  CHECK_FALSE(ParseViewIndex(L"9999999999").has_value());
-}
-
 TEST_CASE("ParseItemStatusIndex reads the position regardless of the UI language", "[hover_surface]")
 {
   // 実機 (日本語版) の値。グループ表示でも通し番号
-  CHECK(ParseItemStatusIndex(L"項目 8 / 12", 12) == 7);
-  CHECK(ParseItemStatusIndex(L"項目 1 / 12", 12) == 0);
-  CHECK(ParseItemStatusIndex(L"項目 12 / 12", 12) == 11);
-  // 英語版などの書式 (総数が先に来ても、総数と一致しない方を位置とする)
-  CHECK(ParseItemStatusIndex(L"Item 8 of 12", 12) == 7);
-  CHECK(ParseItemStatusIndex(L"12 of 8", 12) == 7);
-  // 数字の数が合わない・総数と一致しない・範囲外
-  CHECK_FALSE(ParseItemStatusIndex(L"項目 8", 12).has_value());
-  CHECK_FALSE(ParseItemStatusIndex(L"項目 8 / 12 (3)", 12).has_value());
-  CHECK_FALSE(ParseItemStatusIndex(L"項目 8 / 13", 12).has_value());
-  CHECK_FALSE(ParseItemStatusIndex(L"項目 0 / 12", 12).has_value());
-  CHECK_FALSE(ParseItemStatusIndex(L"", 12).has_value());
-  CHECK_FALSE(ParseItemStatusIndex(L"項目 8 / 12", 0).has_value());
+  CHECK(ParseItemStatusIndex(L"項目 8 / 12") == 7);
+  CHECK(ParseItemStatusIndex(L"項目 1 / 12") == 0);
+  CHECK(ParseItemStatusIndex(L"項目 12 / 12") == 11);
+  // 英語版などの書式 (総数が先に来ても、位置は総数以下なので小さいほう)
+  CHECK(ParseItemStatusIndex(L"Item 8 of 12") == 7);
+  CHECK(ParseItemStatusIndex(L"12 of 8") == 7);
+  CHECK(ParseItemStatusIndex(L"項目 123456789 / 123456789") == 123456788);
+  // 数字の数が合わない・範囲外・int に収まらない
+  CHECK_FALSE(ParseItemStatusIndex(L"項目 8").has_value());
+  CHECK_FALSE(ParseItemStatusIndex(L"項目 8 / 12 (3)").has_value());
+  CHECK_FALSE(ParseItemStatusIndex(L"項目 0 / 12").has_value());
+  CHECK_FALSE(ParseItemStatusIndex(L"項目 8 / 9999999999").has_value());
+  CHECK_FALSE(ParseItemStatusIndex(L"").has_value());
 }
 
 TEST_CASE("DesktopFolders returns existing folders", "[hover_surface]")

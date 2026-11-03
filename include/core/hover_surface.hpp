@@ -39,13 +39,10 @@ std::vector<std::wstring> FindCandidates(const std::vector<std::wstring>& folder
 // 1 つに決まらなければ nullopt (違う項目のサイズを出すよりは何も出さない)
 std::optional<std::wstring> PickCandidate(std::span<const std::wstring> candidates, const std::wstring& display_name, const std::optional<std::wstring>& type_name);
 
-// UIA の AutomationId (エクスプローラーのファイル一覧では、ビュー内の項目の番号 (0 から)) を番号にする。数字だけでなければ nullopt
-std::optional<int> ParseViewIndex(std::wstring_view automation_id);
-
 // UIA の ItemStatus (例: 「項目 8 / 12」「Item 8 of 12」) から、ビュー内の通し番号 (0 から) を取り出す。
-// グループで表示していると AutomationId はグループ内の番号になるが、ItemStatus は通し番号のまま。
-// 表示言語によって書式が違うので、整数がちょうど 2 つあり、一方が item_count と一致するときだけ、もう一方 − 1 を返す
-std::optional<int> ParseItemStatusIndex(std::wstring_view item_status, int item_count);
+// グループで表示していても通し番号 (AutomationId はグループ内の番号になるので使わない)。
+// 表示言語によって書式が違うので、整数がちょうど 2 つあるときだけ、小さいほう (位置。常に 位置 ≤ 総数) − 1 を返す
+std::optional<int> ParseItemStatusIndex(std::wstring_view item_status);
 
 // デスクトップに表示される項目の実体があるフォルダー (自分のデスクトップ、パブリックのデスクトップ)
 std::vector<std::wstring> DesktopFolders();

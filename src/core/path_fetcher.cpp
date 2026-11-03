@@ -59,8 +59,7 @@ struct UiaItem
 {
   std::wstring name;
   RECT rect{};
-  std::wstring automation_id; // エクスプローラーのファイル一覧では、ビュー内の項目の番号 (グループ表示ではグループ内の番号)
-  std::wstring item_status; // エクスプローラーのファイル一覧では「項目 8 / 12」(グループ表示でも通し番号)
+  std::wstring item_status; // エクスプローラーのファイル一覧では「項目 8 / 12」(ビュー内の通し番号。グループ表示でも通し番号)
   ComPtr<IUIAutomationElement> element; // 「種類」列の値を後から読むため
 };
 
@@ -77,9 +76,9 @@ using AbsoluteIdList = std::unique_ptr<ITEMIDLIST_ABSOLUTE, IdListDeleter>;
 // エクスプローラーに表示中のフォルダー
 struct ShellFolder
 {
-  std::wstring path;
+  std::wstring path; // ファイルシステム外 (「PC」など) なら空
   AbsoluteIdList id_list;
-  ComPtr<IFolderView2> view; // 取得できなければ null (番号から項目を引けないだけで、パスは使える)
+  ComPtr<IFolderView> view; // 取得できなければ null (番号から項目を引けないだけで、パスは使える)
 };
 
 // カーソル下のウィンドウから GetParent でトップレベルまで辿ったウィンドウクラス名 (ClassifySurface に渡す)
@@ -190,10 +189,11 @@ private:
   bool EnsureUia();
   std::optional<UiaItem> ItemFromPoint(POINT pt);
   std::optional<std::wstring> TypeColumnText(const UiaItem& item);
-  std::optional<ShellFolder> CurrentFolder(HWND root, HWND tab);
+  const ShellFolder* CurrentFolder(HWND root, HWND tab);
   ComPtr<IShellBrowser> FindShellBrowser(HWND root, HWND tab);
   static std::optional<std::wstring> PathFromView(const ShellFolder& folder, const UiaItem& item);
   std::optional<std::wstring> ResolveChild(const std::vector<std::wstring>& folders, const UiaItem& item);
+  std::optional<std::wstring> ResolveCandidates(const std::vector<std::wstring>& candidates, const std::vector<std::wstring>& folders, const UiaItem& item);
   static std::optional<std::wstring> FindByDisplayName(const std::wstring& folder, const std::wstring& name);
 
   ComPtr<IUIAutomation> uia_;
@@ -207,6 +207,12 @@ private:
   HWND last_root_ = nullptr;
   HWND last_tab_ = nullptr;
   ComPtr<IShellBrowser> last_browser_;
+
+  // 直前のビューに表示されていたフォルダー。ビュー (IShellView) はフォルダーを移動するたびに作り直されるので (実測)、
+  // 同じビューなら同じフォルダーとみなして GetFolder / GetCurFolder を省く。ビューは IUnknown のポインターで比べる
+  // (COM の同一性の規則。参照を持ち続けるので、別のビューが同じアドレスに来ることはない)
+  ComPtr<IUnknown> folder_view_identity_;
+  std::optional<ShellFolder> folder_;
 
   // 計測 (--trace のときだけ記録する)
   trace::Stages stages_;
@@ -305,22 +311,39 @@ std::optional<Resolver::Hit> Resolver::HitExplorerFileList(POINT pt, HWND hit, H
   {
     return std::nullopt;
   }
-  auto folder = CurrentFolder(root, tab);
+  const ShellFolder* folder = CurrentFolder(root, tab);
   stages_.Mark(L"folder");
   if (!folder)
   {
     return std::nullopt;
   }
-  // 項目をビューから直接引く (表示名から推測しないので、同じ表示名の MultiMC と MultiMC.lnk も取り違えない)。
-  // 引けなければ表示名から探す
-  auto path = PathFromView(*folder, *item);
-  stages_.Mark(L"view");
-  resolved_by_ = path ? L"view" : L"name";
-  if (!path)
+  const std::vector<std::wstring> folders{ folder->path };
+
+  // まずこのプロセス内で表示名から探す (Explorer に問い合わせない)。候補がちょうど 1 つで、
+  // エクスプローラーでの表示名も一致すれば、それがカーソル下の項目 (desktop.ini の名前と同じ名前のファイルが
+  // 別にある場合などは表示名が一致しないので、次へ進む)
+  const std::vector<std::wstring> candidates = FindCandidates(folders, item->name);
+  std::optional<std::wstring> path;
+  if (candidates.size() == 1 && ShellDisplayName(candidates.front()) == item->name)
   {
-    path = ResolveChild({ folder->path }, *item);
+    path = candidates.front();
+    resolved_by_ = L"name";
   }
   stages_.Mark(L"name");
+  // 同じ表示名の項目が複数ある (MultiMC と MultiMC.lnk など)・見つからないときだけ、項目をビューから直接引く
+  // (表示名から推測しないので取り違えない)。引けなければ表示名と「種類」列で絞り込む
+  if (!path)
+  {
+    path = PathFromView(*folder, *item);
+    resolved_by_ = L"view";
+    stages_.Mark(L"view");
+    if (!path)
+    {
+      path = ResolveCandidates(candidates, folders, *item);
+      resolved_by_ = L"fallback";
+      stages_.Mark(L"fallback");
+    }
+  }
   if (!path)
   {
     return std::nullopt;
@@ -445,7 +468,7 @@ bool Resolver::EnsureUia()
   // 1 回の呼び出しで必要なプロパティをまとめて取得し、プロセス間呼び出しの回数を減らす
   ComPtr<IUIAutomationCacheRequest> cache_request;
   ComPtr<IUIAutomationTreeWalker> walker;
-  if (FAILED(uia->CreateCacheRequest(&cache_request)) || FAILED(cache_request->AddProperty(UIA_NamePropertyId)) || FAILED(cache_request->AddProperty(UIA_ControlTypePropertyId)) || FAILED(cache_request->AddProperty(UIA_BoundingRectanglePropertyId)) || FAILED(cache_request->AddProperty(UIA_AutomationIdPropertyId)) || FAILED(cache_request->AddProperty(UIA_ItemStatusPropertyId)) || FAILED(uia->get_ControlViewWalker(&walker)))
+  if (FAILED(uia->CreateCacheRequest(&cache_request)) || FAILED(cache_request->AddProperty(UIA_NamePropertyId)) || FAILED(cache_request->AddProperty(UIA_ControlTypePropertyId)) || FAILED(cache_request->AddProperty(UIA_BoundingRectanglePropertyId)) || FAILED(cache_request->AddProperty(UIA_ItemStatusPropertyId)) || FAILED(uia->get_ControlViewWalker(&walker)))
   {
     return false;
   }
@@ -502,10 +525,6 @@ std::optional<UiaItem> Resolver::ItemFromPoint(POINT pt)
       }
       item.name = TakeBstr(name);
       // 無くても表示名からの解決はできる (失敗しても空のまま)
-      if (BSTR id = nullptr; SUCCEEDED(element->get_CachedAutomationId(&id)))
-      {
-        item.automation_id = TakeBstr(id);
-      }
       if (BSTR status = nullptr; SUCCEEDED(element->get_CachedItemStatus(&status)))
       {
         item.item_status = TakeBstr(status);
@@ -587,7 +606,7 @@ ComPtr<IShellBrowser> Resolver::FindShellBrowser(HWND root, HWND tab)
   return nullptr;
 }
 
-std::optional<ShellFolder> Resolver::CurrentFolder(HWND root, HWND tab)
+const ShellFolder* Resolver::CurrentFolder(HWND root, HWND tab)
 {
   // 前回と同じウィンドウ / タブなら列挙を省く。失敗したら (閉じられた等) 列挙し直す
   for (int attempt = 0; attempt < 2; ++attempt)
@@ -599,16 +618,32 @@ std::optional<ShellFolder> Resolver::CurrentFolder(HWND root, HWND tab)
       last_tab_ = tab;
       if (!last_browser_)
       {
-        return std::nullopt;
+        return nullptr;
       }
       attempt = 1;
     }
 
     ComPtr<IShellView> view;
+    ComPtr<IUnknown> identity;
+    // IUnknown への QueryInterface はプロキシがこのプロセス内で答える (Explorer への呼び出しにならない)
+    if (FAILED(trace::Counted(last_browser_->QueryActiveShellView(&view))) || FAILED(view.As(&identity)))
+    {
+      last_browser_.Reset();
+      continue;
+    }
+    // 同じビューなら覚えたフォルダーを使う。ただし、表示中のフォルダーの名前を別の場所から変えると、
+    // 約 0.3 秒は同じビューのままパスだけが変わる (実測) ので、覚えたパスがまだあるかを確かめる (このプロセス内の確認)
+    if (folder_ && identity.Get() == folder_view_identity_.Get() && (folder_->path.empty() || GetAttributes(folder_->path) != INVALID_FILE_ATTRIBUTES))
+    {
+      return folder_->path.empty() ? nullptr : &*folder_;
+    }
+    folder_.reset();
+    folder_view_identity_.Reset();
+
     ComPtr<IFolderView> folder_view;
     ComPtr<IPersistFolder2> folder;
     PIDLIST_ABSOLUTE pidl = nullptr;
-    if (FAILED(trace::Counted(last_browser_->QueryActiveShellView(&view))) || FAILED(trace::Counted(view.As(&folder_view))) || FAILED(trace::Counted(folder_view->GetFolder(IID_PPV_ARGS(&folder)))) || FAILED(trace::Counted(folder->GetCurFolder(&pidl))))
+    if (FAILED(trace::Counted(view.As(&folder_view))) || FAILED(trace::Counted(folder_view->GetFolder(IID_PPV_ARGS(&folder)))) || FAILED(trace::Counted(folder->GetCurFolder(&pidl))))
     {
       last_browser_.Reset();
       continue;
@@ -616,17 +651,22 @@ std::optional<ShellFolder> Resolver::CurrentFolder(HWND root, HWND tab)
 
     ShellFolder result;
     result.id_list.reset(pidl);
-    // 「PC」「ライブラリ」などファイルシステム外のフォルダーでは失敗する
+    // 「PC」「ライブラリ」などファイルシステム外のフォルダーでは失敗する (空のパスとして覚え、同じビューでは問い合わせ直さない)
     result.path.assign(32768, L'\0');
-    if (!SHGetPathFromIDListEx(result.id_list.get(), result.path.data(), static_cast<DWORD>(result.path.size()), GPFIDL_DEFAULT))
+    if (SHGetPathFromIDListEx(result.id_list.get(), result.path.data(), static_cast<DWORD>(result.path.size()), GPFIDL_DEFAULT))
     {
-      return std::nullopt;
+      result.path.resize(wcslen(result.path.c_str()));
     }
-    result.path.resize(wcslen(result.path.c_str()));
-    trace::Counted(folder_view.As(&result.view));
-    return result;
+    else
+    {
+      result.path.clear();
+    }
+    result.view = std::move(folder_view);
+    folder_view_identity_ = std::move(identity);
+    folder_ = std::move(result);
+    return folder_->path.empty() ? nullptr : &*folder_;
   }
-  return std::nullopt;
+  return nullptr;
 }
 
 std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, const UiaItem& item)
@@ -636,23 +676,9 @@ std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, co
     return std::nullopt;
   }
 
-  // グループで表示していると AutomationId はグループ内の番号になるので、通し番号の ItemStatus を使う。
-  // 表示名の確認だけでは、グループ内の番号が偶然、同じ表示名の別の項目の通し番号に当たったときに取り違えるので、先に判定する
-  PROPERTYKEY group_by{};
-  BOOL ascending = TRUE;
-  if (FAILED(trace::Counted(folder.view->GetGroupBy(&group_by, &ascending))))
-  {
-    return std::nullopt;
-  }
-  std::optional<int> index;
-  if (IsEqualGUID(group_by.fmtid, GUID_NULL) && group_by.pid == 0) // PKEY_Null: グループ表示なし
-  {
-    index = ParseViewIndex(item.automation_id);
-  }
-  else if (int count = 0; SUCCEEDED(trace::Counted(folder.view->ItemCount(SVGIO_ALLVIEW, &count))))
-  {
-    index = ParseItemStatusIndex(item.item_status, count);
-  }
+  // ItemStatus (「項目 8 / 12」) はグループで表示していても通し番号なので、グループ表示かどうか・総数を Explorer に聞かずに使える。
+  // AutomationId はグループ表示ではグループ内の番号になり、偶然同じ表示名の別の項目に当たりうるので使わない
+  const std::optional<int> index = ParseItemStatusIndex(item.item_status);
   if (!index)
   {
     return std::nullopt;
@@ -689,7 +715,11 @@ std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, co
 std::optional<std::wstring> Resolver::ResolveChild(const std::vector<std::wstring>& folders, const UiaItem& item)
 {
   // 通常は表示名 = フォルダー名 / ファイル名。拡張子が隠れている場合のファイルも探す
-  const std::vector<std::wstring> candidates = FindCandidates(folders, item.name);
+  return ResolveCandidates(FindCandidates(folders, item.name), folders, item);
+}
+
+std::optional<std::wstring> Resolver::ResolveCandidates(const std::vector<std::wstring>& candidates, const std::vector<std::wstring>& folders, const UiaItem& item)
+{
   if (!candidates.empty())
   {
     // 同じ表示名の項目が複数ある (MultiMC と MultiMC.lnk など) ときだけ、「種類」列を読む (詳細表示のときだけある)
