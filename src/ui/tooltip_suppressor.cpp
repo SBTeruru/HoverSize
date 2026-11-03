@@ -106,4 +106,65 @@ BOOL CALLBACK TooltipSuppressor::OnEnumWindow(HWND hwnd, LPARAM self)
   return TRUE;
 }
 
+TooltipWatcher* TooltipWatcher::instance_ = nullptr;
+
+TooltipWatcher::TooltipWatcher(HWND notify_hwnd, UINT notify_message)
+  : notify_hwnd_(notify_hwnd)
+  , notify_message_(notify_message)
+{
+  instance_ = this;
+  Reset();
+}
+
+TooltipWatcher::~TooltipWatcher()
+{
+  for (const ProcessHook& entry : hooks_)
+  {
+    UnhookWinEvent(entry.hook);
+  }
+  if (instance_ == this)
+  {
+    instance_ = nullptr;
+  }
+}
+
+void TooltipWatcher::Watch(HWND window)
+{
+  DWORD process_id = 0;
+  if (!window || !GetWindowThreadProcessId(window, &process_id) || process_id == 0 || std::ranges::any_of(hooks_, [process_id](const ProcessHook& entry) { return entry.process_id == process_id; }))
+  {
+    return;
+  }
+  // 対象プロセスで何かが表示されたときだけ呼ばれる (待機中は呼ばれない)
+  if (HWINEVENTHOOK hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, OnWinEvent, process_id, 0, WINEVENT_OUTOFCONTEXT))
+  {
+    hooks_.push_back(ProcessHook{ process_id, hook });
+  }
+}
+
+void TooltipWatcher::Reset()
+{
+  for (const ProcessHook& entry : hooks_)
+  {
+    UnhookWinEvent(entry.hook);
+  }
+  hooks_.clear();
+  // デスクトップとタスクバーを持つエクスプローラーのプロセス (既定では、フォルダーウィンドウも同じプロセス)
+  Watch(GetShellWindow());
+}
+
+void CALLBACK TooltipWatcher::OnWinEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object_id, LONG child_id, DWORD, DWORD)
+{
+  if (!instance_ || !hwnd || object_id != OBJID_WINDOW || child_id != CHILDID_SELF || !IsTooltipWindow(hwnd) || !IsWindowVisible(hwnd))
+  {
+    return;
+  }
+  // ツールチップを出したトップレベルウィンドウ (エクスプローラーのウィンドウ・デスクトップ)。場所の判定は受け取った側で行う
+  HWND root = GetAncestor(GetWindow(hwnd, GW_OWNER), GA_ROOT);
+  if (root)
+  {
+    PostMessageW(instance_->notify_hwnd_, instance_->notify_message_, reinterpret_cast<WPARAM>(root), 0);
+  }
+}
+
 } // namespace hoversize::ui

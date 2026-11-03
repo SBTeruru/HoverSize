@@ -26,6 +26,7 @@ constexpr UINT WM_APP_SCAN_UPDATE = WM_APP + 2;
 constexpr UINT WM_APP_TRAY = WM_APP + 3;
 constexpr UINT WM_APP_CACHE_INVALIDATED = WM_APP + 4;
 constexpr UINT WM_APP_SETTINGS_CHANGED = WM_APP + 5;
+constexpr UINT WM_APP_EXPLORER_TOOLTIP = WM_APP + 6;
 
 constexpr UINT_PTR kDebounceTimerId = 1;
 // 期限切れのキャッシュを消し、キャッシュの無くなったボリュームの監視をやめる間隔
@@ -104,6 +105,7 @@ int App::Run(HINSTANCE instance, std::optional<ui::OverlayRenderer> renderer_ove
 
   fetcher_ = std::make_unique<core::PathFetcher>(hwnd_, WM_APP_PATH_RESOLVED);
   usn_monitor_ = std::make_unique<core::UsnMonitor>(hwnd_, WM_APP_CACHE_INVALIDATED);
+  tooltip_watcher_ = std::make_unique<ui::TooltipWatcher>(hwnd_, WM_APP_EXPLORER_TOOLTIP);
   if (!settings_path_.empty())
   {
     settings_watcher_ = std::make_unique<core::SettingsWatcher>(settings_path_, hwnd_, WM_APP_SETTINGS_CHANGED);
@@ -126,6 +128,7 @@ int App::Run(HINSTANCE instance, std::optional<ui::OverlayRenderer> renderer_ove
   }
 
   RemoveMouseHook();
+  tooltip_watcher_.reset();
   settings_watcher_.reset();
   fetcher_.reset();
   usn_monitor_.reset();
@@ -215,6 +218,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
   case WM_APP_TRAY:
     OnTrayIcon(lparam);
     return 0;
+  case WM_APP_EXPLORER_TOOLTIP:
+    OnExplorerTooltipShown(reinterpret_cast<HWND>(wparam));
+    return 0;
   case WM_DESTROY:
     KillTimer(hwnd_, kDebounceTimerId);
     KillTimer(hwnd_, kMaintenanceTimerId);
@@ -227,8 +233,12 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam)
   default:
     if (message == taskbar_created_message_ && message != 0)
     {
-      // Explorer の再起動でトレイアイコンが消えるので登録し直す
+      // Explorer の再起動でトレイアイコンが消えるので登録し直す。プロセスも変わるので、ツールチップの監視も張り直す
       AddTrayIcon();
+      if (tooltip_watcher_)
+      {
+        tooltip_watcher_->Reset();
+      }
       return 0;
     }
     return DefWindowProcW(hwnd_, message, wparam, lparam);
@@ -266,6 +276,29 @@ void App::OnCursorMoved(POINT pt)
     ClearTarget();
     RestartDebounceTimer();
   }
+}
+
+void App::OnExplorerTooltipShown(HWND root)
+{
+  // カーソルの下のウィンドウが出したもの (他のウィンドウのツールチップは無視する)
+  HWND under = WindowFromPoint(cursor_);
+  if (paused_ || !under || GetAncestor(under, GA_ROOT) != root)
+  {
+    return;
+  }
+  // 表示中の項目の上なら、標準のツールチップは TooltipSuppressor が画面外へ移す
+  if (target_ && PtInRect(&target_->item_rect, cursor_))
+  {
+    return;
+  }
+  // エクスプローラーが「この項目にホバーしている」と判断した (カーソルが同じ項目の上をゆっくり動いていても出る)。
+  // 待機の残りを待たずにパス取得を始める。HoverSize で表示できる項目なら、表示したときに標準のほうを画面外へ移す。
+  // 表示できない項目 (ごみ箱・「PC」のドライブなど) では、標準のツールチップがそのまま残る
+  if (core::trace::Enabled())
+  {
+    core::trace::Write(std::format(L"infotip #{} starts the request", request_seq_ + 1));
+  }
+  OnDebounceElapsed();
 }
 
 void App::OnMouseAction()
@@ -320,6 +353,8 @@ void App::OnPathResolved()
   }
 
   core::HoverTarget& target = *result->target;
+  // 別のプロセスで開いたフォルダーウィンドウなら、そのプロセスのツールチップも監視する
+  tooltip_watcher_->Watch(target.explorer_window);
   if (!PtInRect(&target.item_rect, cursor_))
   {
     return; // 解決中にカーソルが項目の外へ出た (次の要求が出る)

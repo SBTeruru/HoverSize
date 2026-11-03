@@ -39,4 +39,38 @@ private:
   std::vector<HWND> moved_; // 画面外へ移したツールチップ
 };
 
+// エクスプローラーが標準のツールチップ (情報ヒント) を表示したことを、notify_hwnd へ notify_message (wParam = ツールチップを
+// 出したトップレベルウィンドウ) で知らせる。エクスプローラーは、カーソルが同じ項目の上にいれば動いていてもツールチップを出す
+// (実測: 詳細表示の行をゆっくりなぞると出る) ので、それを「項目にホバーしている」合図として使う。
+// 監視するのはエクスプローラーのプロセスだけ (WinEvent フックをプロセスごとに張る)。UI スレッドからのみ使う
+class TooltipWatcher
+{
+public:
+  TooltipWatcher(HWND notify_hwnd, UINT notify_message);
+  ~TooltipWatcher();
+
+  TooltipWatcher(const TooltipWatcher&) = delete;
+  TooltipWatcher& operator=(const TooltipWatcher&) = delete;
+
+  // window のプロセスも監視する (デスクトップのプロセスに加えて、別プロセスで開いたフォルダーウィンドウ)
+  void Watch(HWND window);
+  // フックを張り直す (Explorer の再起動でプロセスが変わったとき)
+  void Reset();
+
+private:
+  static void CALLBACK OnWinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object_id, LONG child_id, DWORD thread_id, DWORD time);
+
+  struct ProcessHook
+  {
+    DWORD process_id;
+    HWINEVENTHOOK hook;
+  };
+
+  static TooltipWatcher* instance_;
+
+  HWND notify_hwnd_;
+  UINT notify_message_;
+  std::vector<ProcessHook> hooks_;
+};
+
 } // namespace hoversize::ui

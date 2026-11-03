@@ -45,6 +45,8 @@ private:
 
   void OnCursorMoved(POINT pt);
   void OnMouseAction();
+  // エクスプローラーが標準のツールチップを出した (root はそれを出したトップレベルウィンドウ)
+  void OnExplorerTooltipShown(HWND root);
   void OnDebounceElapsed();
   void OnPathResolved();
   void OnScanUpdate(uint32_t job_id);
@@ -98,6 +100,7 @@ private:
 
   std::unique_ptr<ui::Overlay> overlay_;
   ui::TooltipSuppressor tooltip_suppressor_;
+  std::unique_ptr<ui::TooltipWatcher> tooltip_watcher_;
   // TTL は CacheTtlFor() で決めて Store() に渡す
   core::CacheManager cache_{ 512, std::chrono::seconds(60) };
   std::unique_ptr<core::PathFetcher> fetcher_;
