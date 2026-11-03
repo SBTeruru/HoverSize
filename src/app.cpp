@@ -2,6 +2,7 @@
 
 #include "core/path_util.hpp"
 #include "core/startup.hpp"
+#include "core/trace.hpp"
 #include "resource.h"
 #include "version.h"
 
@@ -266,6 +267,27 @@ void App::OnDebounceElapsed()
     return; // 一時停止中、または同じ項目の上で止まっただけ
   }
   fetcher_->Request(cursor_, ++request_seq_, settings_.enable_network_drives);
+  if (core::trace::Enabled())
+  {
+    trace_request_qpc_ = core::trace::Now();
+  }
+}
+
+void App::TraceShown(const wchar_t* how) const
+{
+  if (core::trace::Enabled())
+  {
+    // 要求から表示 (または走査の開始) まで。パス取得の時間に、解決スレッドとの受け渡しとキャッシュの検索を足したもの
+    core::trace::Write(std::format(L"show #{} {} after={:.2f}ms", request_seq_, how, core::trace::ElapsedMs(trace_request_qpc_, core::trace::Now())));
+  }
+}
+
+void App::TraceScanEnded(const wchar_t* how) const
+{
+  if (core::trace::Enabled() && trace_scan_qpc_ != 0)
+  {
+    core::trace::Write(std::format(L"scan #{} {} {:.1f}ms files={} folders={} complete={} partial={}", trace_scan_request_, how, core::trace::ElapsedMs(trace_scan_qpc_, core::trace::Now()), stats_.file_count, stats_.folder_count, stats_.is_complete, stats_.is_partial));
+  }
 }
 
 void App::OnPathResolved()
@@ -296,6 +318,7 @@ void App::OnPathResolved()
   {
     target_->item_rect = target.item_rect;
     ShowOverlay();
+    TraceShown(L"same");
     return;
   }
 
@@ -305,6 +328,7 @@ void App::OnPathResolved()
   {
     // ファイルはメタデータを取得済みなので、走査せずにすぐ表示する
     ShowOverlay();
+    TraceShown(L"file");
     return;
   }
   if (target_->cache_key)
@@ -314,11 +338,13 @@ void App::OnPathResolved()
       // 表示中にキャッシュが無効化・追い出しされても表示を保つため、ここでは 1 回だけコピーする
       stats_ = *cached;
       ShowOverlay();
+      TraceShown(L"cache");
       return;
     }
   }
   StartScan();
   ShowOverlay();
+  TraceShown(L"scan");
 }
 
 void App::OnScanUpdate(uint32_t job_id)
@@ -339,6 +365,8 @@ void App::OnScanUpdate(uint32_t job_id)
     {
       cache_.Store(*target_->cache_key, stats_, CacheTtlFor(target_->cache_key->volume_serial));
     }
+    TraceScanEnded(L"finished");
+    trace_scan_qpc_ = 0;
     scan_.reset();
     KillTimer(hwnd_, kScanTickTimerId);
   }
@@ -515,6 +543,11 @@ void App::StartScan()
     }
   }
   scan_start_tick_ = GetTickCount64();
+  if (core::trace::Enabled())
+  {
+    trace_scan_qpc_ = core::trace::Now();
+    trace_scan_request_ = request_seq_;
+  }
   scan_stale_ = false;
   scanning_ = true;
   stats_ = {};
@@ -581,6 +614,13 @@ void App::OnMaintenance()
 
 void App::ClearTarget()
 {
+  if (scan_ && core::trace::Enabled())
+  {
+    // 走査中にホバーを外した (そこまでの途中経過を書き出す)
+    stats_ = scan_->Snapshot();
+    TraceScanEnded(L"cancelled");
+    trace_scan_qpc_ = 0;
+  }
   // 破棄で停止を要求する (走査スレッドの終了は待たない)
   scan_.reset();
   KillTimer(hwnd_, kScanTickTimerId);

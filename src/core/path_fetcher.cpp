@@ -2,6 +2,7 @@
 
 #include "core/hover_surface.hpp"
 #include "core/path_util.hpp"
+#include "core/trace.hpp"
 
 #include <exdisp.h>
 #include <shlguid.h>
@@ -11,6 +12,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <format>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -169,6 +171,8 @@ class Resolver
 {
 public:
   std::optional<HoverTarget> Resolve(POINT pt, bool enable_network_drives);
+  // 直前の Resolve の計測結果 (--trace のときだけ。場所・各段階の時間と Explorer への呼び出し回数・どう解決したか)
+  [[nodiscard]] std::wstring TraceText(const std::optional<HoverTarget>& target) const;
 
 private:
   // 場所ごとに、カーソル下の項目のパス・表示名・矩形 (画面座標) を求める
@@ -203,10 +207,23 @@ private:
   HWND last_root_ = nullptr;
   HWND last_tab_ = nullptr;
   ComPtr<IShellBrowser> last_browser_;
+
+  // 計測 (--trace のときだけ記録する)
+  trace::Stages stages_;
+  const wchar_t* surface_name_ = L"none";
+  const wchar_t* resolved_by_ = L"none"; // ファイル一覧で、項目をどう特定したか (view: ビューの番号 / name: 名前)
 };
+
+std::wstring Resolver::TraceText(const std::optional<HoverTarget>& target) const
+{
+  return std::format(L"surface={} by={} {} -> {}", surface_name_, resolved_by_, stages_.Format(), target ? target->path : std::wstring(L"(none)"));
+}
 
 std::optional<HoverTarget> Resolver::Resolve(POINT pt, bool enable_network_drives)
 {
+  stages_.Reset();
+  surface_name_ = L"none";
+  resolved_by_ = L"-";
   HWND hit = WindowFromPoint(pt);
   if (!hit)
   {
@@ -222,20 +239,25 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt, bool enable_network_drive
   switch (ClassifySurface(WindowClassChain(hit, root)))
   {
   case HoverSurface::kExplorerFileList:
+    surface_name_ = L"file_list";
     found = HitExplorerFileList(pt, hit, root);
     break;
   case HoverSurface::kExplorerNavigationPane:
+    surface_name_ = L"navigation_pane";
     found = HitExplorerNavigationPane(pt, hit, root);
     break;
   case HoverSurface::kDesktop:
+    surface_name_ = L"desktop";
     found = HitDesktop(pt);
     break;
   case HoverSurface::kFileDialog:
+    surface_name_ = L"file_dialog";
     found = HitFileDialog(pt, root);
     break;
   default:
     break;
   }
+  stages_.Mark(L"hit");
   if (!found)
   {
     return std::nullopt;
@@ -269,6 +291,7 @@ std::optional<HoverTarget> Resolver::Resolve(POINT pt, bool enable_network_drive
   target.path = std::move(found->path);
   target.item_rect = found->rect;
   target.explorer_window = root;
+  stages_.Mark(L"target");
   return target;
 }
 
@@ -277,11 +300,13 @@ std::optional<Resolver::Hit> Resolver::HitExplorerFileList(POINT pt, HWND hit, H
   // Windows 11 のタブ付きエクスプローラーでは、タブごとに ShellTabWindowClass がある
   HWND tab = FindAncestorByClass(hit, root, L"ShellTabWindowClass");
   auto item = ItemFromPoint(pt);
+  stages_.Mark(L"uia");
   if (!item || item->name.empty())
   {
     return std::nullopt;
   }
   auto folder = CurrentFolder(root, tab);
+  stages_.Mark(L"folder");
   if (!folder)
   {
     return std::nullopt;
@@ -289,10 +314,13 @@ std::optional<Resolver::Hit> Resolver::HitExplorerFileList(POINT pt, HWND hit, H
   // 項目をビューから直接引く (表示名から推測しないので、同じ表示名の MultiMC と MultiMC.lnk も取り違えない)。
   // 引けなければ表示名から探す
   auto path = PathFromView(*folder, *item);
+  stages_.Mark(L"view");
+  resolved_by_ = path ? L"view" : L"name";
   if (!path)
   {
     path = ResolveChild({ folder->path }, *item);
   }
+  stages_.Mark(L"name");
   if (!path)
   {
     return std::nullopt;
@@ -313,7 +341,7 @@ std::optional<Resolver::Hit> Resolver::HitExplorerNavigationPane(POINT pt, HWND 
   }
   ComPtr<IServiceProvider> provider;
   ComPtr<INameSpaceTreeControl> tree;
-  if (!last_browser_ || FAILED(last_browser_.As(&provider)) || FAILED(provider->QueryService(IID_INameSpaceTreeControl, IID_PPV_ARGS(&tree))))
+  if (!last_browser_ || FAILED(trace::Counted(last_browser_.As(&provider))) || FAILED(trace::Counted(provider->QueryService(IID_INameSpaceTreeControl, IID_PPV_ARGS(&tree)))))
   {
     last_browser_.Reset();
     return std::nullopt;
@@ -324,7 +352,7 @@ std::optional<Resolver::Hit> Resolver::HitExplorerNavigationPane(POINT pt, HWND 
   ScreenToClient(hit, &client);
   ComPtr<IShellItem> item;
   PWSTR path = nullptr;
-  if (FAILED(tree->HitTest(&client, &item)) || !item || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+  if (FAILED(trace::Counted(tree->HitTest(&client, &item))) || !item || FAILED(trace::Counted(item->GetDisplayName(SIGDN_FILESYSPATH, &path))))
   {
     // 「ホーム」「PC」「ネットワーク」などファイルシステム外の項目
     return std::nullopt;
@@ -336,7 +364,7 @@ std::optional<Resolver::Hit> Resolver::HitExplorerNavigationPane(POINT pt, HWND 
   // GetItemRect がどのウィンドウのクライアント座標で返すかは文書化されていない (実測ではトップレベルウィンドウ)。
   // ツリーから順に上へ辿り、カーソルが矩形の内側に入るウィンドウの座標として画面座標に直す
   RECT rect{};
-  if (SUCCEEDED(tree->GetItemRect(item.Get(), &rect)))
+  if (SUCCEEDED(trace::Counted(tree->GetItemRect(item.Get(), &rect))))
   {
     for (HWND hwnd = hit; hwnd; hwnd = GetParent(hwnd))
     {
@@ -450,7 +478,7 @@ std::optional<UiaItem> Resolver::ItemFromPoint(POINT pt)
   }
 
   ComPtr<IUIAutomationElement> element;
-  if (FAILED(uia_->ElementFromPointBuildCache(pt, cache_request_.Get(), &element)))
+  if (FAILED(trace::Counted(uia_->ElementFromPointBuildCache(pt, cache_request_.Get(), &element))))
   {
     return std::nullopt;
   }
@@ -492,7 +520,7 @@ std::optional<UiaItem> Resolver::ItemFromPoint(POINT pt)
     }
 
     ComPtr<IUIAutomationElement> parent;
-    if (FAILED(walker_->GetParentElementBuildCache(element.Get(), cache_request_.Get(), &parent)))
+    if (FAILED(trace::Counted(walker_->GetParentElementBuildCache(element.Get(), cache_request_.Get(), &parent))))
     {
       return std::nullopt;
     }
@@ -511,7 +539,7 @@ ComPtr<IShellBrowser> Resolver::FindShellBrowser(HWND root, HWND tab)
     }
 
     long count = 0;
-    if (FAILED(shell_windows_->get_Count(&count)))
+    if (FAILED(trace::Counted(shell_windows_->get_Count(&count))))
     {
       // Explorer の再起動などで切断された。作り直して 1 回だけ再試行する
       shell_windows_.Reset();
@@ -524,7 +552,7 @@ ComPtr<IShellBrowser> Resolver::FindShellBrowser(HWND root, HWND tab)
       V_VT(&index) = VT_I4;
       V_I4(&index) = i;
       ComPtr<IDispatch> dispatch;
-      if (shell_windows_->Item(index, &dispatch) != S_OK || !dispatch)
+      if (trace::Counted(shell_windows_->Item(index, &dispatch)) != S_OK || !dispatch)
       {
         continue;
       }
@@ -532,14 +560,14 @@ ComPtr<IShellBrowser> Resolver::FindShellBrowser(HWND root, HWND tab)
       // 先にトップレベル HWND だけで絞り込む (呼び出し 1 回で済む)
       ComPtr<IWebBrowser2> browser;
       SHANDLE_PTR browser_hwnd = 0;
-      if (FAILED(dispatch.As(&browser)) || FAILED(browser->get_HWND(&browser_hwnd)) || reinterpret_cast<HWND>(browser_hwnd) != root)
+      if (FAILED(trace::Counted(dispatch.As(&browser))) || FAILED(trace::Counted(browser->get_HWND(&browser_hwnd))) || reinterpret_cast<HWND>(browser_hwnd) != root)
       {
         continue;
       }
 
       ComPtr<IServiceProvider> provider;
       ComPtr<IShellBrowser> shell_browser;
-      if (FAILED(dispatch.As(&provider)) || FAILED(provider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser))))
+      if (FAILED(trace::Counted(dispatch.As(&provider))) || FAILED(trace::Counted(provider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser)))))
       {
         continue;
       }
@@ -547,7 +575,7 @@ ComPtr<IShellBrowser> Resolver::FindShellBrowser(HWND root, HWND tab)
       {
         // タブ付きエクスプローラーでは同じ HWND のエントリが複数あるので、タブのウィンドウで照合する
         HWND tab_hwnd = nullptr;
-        if (FAILED(shell_browser->GetWindow(&tab_hwnd)) || tab_hwnd != tab)
+        if (FAILED(trace::Counted(shell_browser->GetWindow(&tab_hwnd))) || tab_hwnd != tab)
         {
           continue;
         }
@@ -580,7 +608,7 @@ std::optional<ShellFolder> Resolver::CurrentFolder(HWND root, HWND tab)
     ComPtr<IFolderView> folder_view;
     ComPtr<IPersistFolder2> folder;
     PIDLIST_ABSOLUTE pidl = nullptr;
-    if (FAILED(last_browser_->QueryActiveShellView(&view)) || FAILED(view.As(&folder_view)) || FAILED(folder_view->GetFolder(IID_PPV_ARGS(&folder))) || FAILED(folder->GetCurFolder(&pidl)))
+    if (FAILED(trace::Counted(last_browser_->QueryActiveShellView(&view))) || FAILED(trace::Counted(view.As(&folder_view))) || FAILED(trace::Counted(folder_view->GetFolder(IID_PPV_ARGS(&folder)))) || FAILED(trace::Counted(folder->GetCurFolder(&pidl))))
     {
       last_browser_.Reset();
       continue;
@@ -595,7 +623,7 @@ std::optional<ShellFolder> Resolver::CurrentFolder(HWND root, HWND tab)
       return std::nullopt;
     }
     result.path.resize(wcslen(result.path.c_str()));
-    folder_view.As(&result.view);
+    trace::Counted(folder_view.As(&result.view));
     return result;
   }
   return std::nullopt;
@@ -612,7 +640,7 @@ std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, co
   // 表示名の確認だけでは、グループ内の番号が偶然、同じ表示名の別の項目の通し番号に当たったときに取り違えるので、先に判定する
   PROPERTYKEY group_by{};
   BOOL ascending = TRUE;
-  if (FAILED(folder.view->GetGroupBy(&group_by, &ascending)))
+  if (FAILED(trace::Counted(folder.view->GetGroupBy(&group_by, &ascending))))
   {
     return std::nullopt;
   }
@@ -621,7 +649,7 @@ std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, co
   {
     index = ParseViewIndex(item.automation_id);
   }
-  else if (int count = 0; SUCCEEDED(folder.view->ItemCount(SVGIO_ALLVIEW, &count)))
+  else if (int count = 0; SUCCEEDED(trace::Counted(folder.view->ItemCount(SVGIO_ALLVIEW, &count))))
   {
     index = ParseItemStatusIndex(item.item_status, count);
   }
@@ -632,7 +660,7 @@ std::optional<std::wstring> Resolver::PathFromView(const ShellFolder& folder, co
 
   // Explorer への呼び出しは Item の 1 回だけ。PIDL の結合と名前の取得はこのプロセス内で行う
   PITEMID_CHILD child = nullptr;
-  if (FAILED(folder.view->Item(*index, &child)))
+  if (FAILED(trace::Counted(folder.view->Item(*index, &child))))
   {
     return std::nullopt;
   }
@@ -681,7 +709,7 @@ std::optional<std::wstring> Resolver::ResolveChild(const std::vector<std::wstrin
 std::optional<std::wstring> Resolver::TypeColumnText(const UiaItem& item)
 {
   ComPtr<IUIAutomationElement> cell;
-  if (!item.element || FAILED(item.element->FindFirstBuildCache(TreeScope_Children, type_column_.Get(), value_request_.Get(), &cell)) || !cell)
+  if (!item.element || FAILED(trace::Counted(item.element->FindFirstBuildCache(TreeScope_Children, type_column_.Get(), value_request_.Get(), &cell))) || !cell)
   {
     return std::nullopt;
   }
@@ -789,6 +817,10 @@ void PathFetcher::Run(const std::stop_token& stop)
       }
 
       FetchResult result{ request.request_id, resolver.Resolve(request.pt, request.enable_network_drives) };
+      if (trace::Enabled())
+      {
+        trace::Write(std::format(L"resolve #{} {}", request.request_id, resolver.TraceText(result.target)));
+      }
       {
         std::scoped_lock lock(mutex_);
         result_ = std::move(result);

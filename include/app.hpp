@@ -66,6 +66,9 @@ private:
   void ClearTarget();
   void ShowOverlay();
   [[nodiscard]] ui::OverlayContent BuildContent() const;
+  // --trace のときだけ、表示の仕方 (cache / scan / file / same) と要求からの時間、走査の終わり方と時間を書き出す
+  void TraceShown(const wchar_t* how) const;
+  void TraceScanEnded(const wchar_t* how) const;
   // 占有率 (%) の分母 (ドライブのルートなら使用量の行) を content に設定する
   void SetShareBase(const core::HoverTarget& target, ui::OverlayContent& content) const;
   void RestartDebounceTimer();
@@ -106,6 +109,11 @@ private:
   bool scanning_ = false;
   bool scan_stale_ = false; // 走査中に中身が変わった (結果をキャッシュしない)
   uint64_t scan_start_tick_ = 0;
+
+  // 計測 (--trace のときだけ使う)
+  int64_t trace_request_qpc_ = 0; // パス取得を要求した時刻
+  int64_t trace_scan_qpc_ = 0; // 走査を始めた時刻
+  uint32_t trace_scan_request_ = 0; // 走査のきっかけになった要求の番号
 
   uint32_t scan_seq_ = 0;
   // scan_ より先に宣言する (scan_ の破棄後にプールを止める)

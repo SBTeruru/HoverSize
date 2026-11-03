@@ -103,6 +103,7 @@ add_library(hoversize_core STATIC
   src/core/scanner.cpp
   src/core/settings.cpp
   src/core/startup.cpp
+  src/core/trace.cpp
   src/core/usn_monitor.cpp
 )
 
